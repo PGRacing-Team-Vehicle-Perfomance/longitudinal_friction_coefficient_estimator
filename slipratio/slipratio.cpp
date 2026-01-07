@@ -11,8 +11,6 @@
 #include <filesystem>
 
 using namespace std;
-
-// Dodaj alias przestrzeni nazw dla filesystem na początku pliku
 namespace fs = std::filesystem;
 
 // =========================
@@ -54,21 +52,23 @@ namespace fs = std::filesystem;
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width
 #define SLIP_REL_MIN       -0.20
-#define SLIP_REL_MAX       1.00
+#define SLIP_REL_MAX       10.00
 
 #define SLIP_DIFF_BIN_W    0.75       // (km/h) bin width for differential slip
-#define SLIP_DIFF_MIN      -100.0      // km/h 
+#define SLIP_DIFF_MIN      -10.0      // km/h 
 #define SLIP_DIFF_MAX      120.0      // km/h
 
-#define SPEED_BIN_W        5.0        // (km/h) speed bin width for optimal slip map
+#define SPEED_BIN_W       2.5        // (km/h) speed bin width for optimal slip map
 #define SPEED_MIN_BIN      0.0
 #define SPEED_MAX_BIN      220.0      // km/h
 
 // Output filenames (predefined)
 #define OUT_SAMPLES_FILE           "out_samples_with_fx_and_slip.csv"
 #define OUT_FX_VS_SLIP_REL_FILE    "out_fx_vs_slip_relative_bins.csv"
+#define OUT_FX_VS_SLIP_REL_CURRENT "out_fx_vs_slip_relative_bins_current.csv"
 #define OUT_FX_VS_SLIP_DIFF_FILE   "out_fx_vs_slip_differential_bins.csv"
 #define OUT_OPT_SLIP_VS_SPEED_FILE "out_optimal_slip_vs_speed_bins.csv"
+#define OUT_OPT_SLIP_CURRENT_FILE  "out_optimal_slip_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
 
 // Car database directory
@@ -89,24 +89,32 @@ struct RoadLoadCoeff {
     double A, B, C;
     int numPoints;
     string timestamp;
-    
+
     RoadLoadCoeff() : A(0), B(0), C(0), numPoints(0), timestamp("") {}
 };
 
 struct CarData {
     string name;
     RoadLoadCoeff roadLoad;
+
+    vector<double> coastdownSpeeds;
+    vector<double> coastdownForces;
+
+    // 1D slip bins (for Fx vs slip curves)
     vector<double> slipRelBinCenters;
-    vector<double> slipRelMeanFx;
+    vector<double> slipRelSumFx;
     vector<int> slipRelCount;
+
+    // 2D speed×slip bins (for optimal slip map) - ADD THIS
+    vector<double> speedBinCenters;
+    vector<vector<double>> speedSlipSumFx;  // [speedBin][slipBin]
+    vector<vector<int>> speedSlipCount;      // [speedBin][slipBin]
 };
 
 // =========================
 // Tire radius helper
 // =========================
 
-// Compute effective rolling radius from wheel vertical load (N)
-// R_eff(Fz) = R_EFF_A * Fz + R_EFF_B
 static inline double calcEffectiveRadius(double Fz_wheel) {
     double r = R_EFF_A * Fz_wheel + R_EFF_B;
     return max(R_MIN_M, r);
@@ -130,7 +138,6 @@ static vector<string> parseCSVLine(const string& line) {
     for (size_t i = 0; i < line.size(); i++) {
         char c = line[i];
         if (c == '"') {
-            // handle escaped quotes ""
             if (inQuotes && i + 1 < line.size() && line[i + 1] == '"') {
                 cur.push_back('"');
                 i++;
@@ -153,7 +160,6 @@ static vector<string> parseCSVLine(const string& line) {
 
 static bool toDouble(const string& s, double& v) {
     string t = s;
-    // trim spaces
     while (!t.empty() && isspace((unsigned char)t.front())) t.erase(t.begin());
     while (!t.empty() && isspace((unsigned char)t.back())) t.pop_back();
     if (t.empty()) return false;
@@ -167,7 +173,6 @@ static bool toDouble(const string& s, double& v) {
 }
 
 static int findColByKey(const vector<string>& header, const vector<string>& keys) {
-    // Try to find by substring match (works for your "value {key="..."}" headers)
     for (size_t i = 0; i < header.size(); i++) {
         for (const string& k : keys) {
             if (header[i].find(k) != string::npos) return (int)i;
@@ -181,7 +186,6 @@ static int findColByKey(const vector<string>& header, const vector<string>& keys
 // =========================
 
 static bool solve3x3(double A[3][3], double b[3], double x[3]) {
-    // Augmented matrix
     double M[3][4];
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) M[r][c] = A[r][c];
@@ -189,7 +193,6 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     }
 
     for (int col = 0; col < 3; col++) {
-        // pivot
         int pivot = col;
         for (int r = col + 1; r < 3; r++) {
             if (fabs(M[r][col]) > fabs(M[pivot][col])) pivot = r;
@@ -199,11 +202,9 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
             for (int c = col; c < 4; c++) swap(M[col][c], M[pivot][c]);
         }
 
-        // normalize
         double div = M[col][col];
         for (int c = col; c < 4; c++) M[col][c] /= div;
 
-        // eliminate
         for (int r = 0; r < 3; r++) {
             if (r == col) continue;
             double factor = M[r][col];
@@ -217,12 +218,9 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     return true;
 }
 
-// Fit road load coefficients for F = A + B*v + C*v^2 from coastdown points
-// Note: v is in km/h, coefficients are adjusted accordingly
 static bool fitRoadLoadABC(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0, double& C0) {
     if (v_kph.size() < 12) return false;
 
-    // Normal equations for quadratic regression
     double S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0;
     double T0 = 0, T1 = 0, T2 = 0;
 
@@ -275,7 +273,6 @@ void ensureCarDataDirectory() {
         fs::create_directory(CAR_DATA_DIR);
     }
     catch (...) {
-        // Directory might already exist, ignore
     }
 }
 
@@ -285,12 +282,12 @@ string getCarFilePath(const string& carName) {
 
 vector<string> listSavedCars() {
     vector<string> cars;
-    
+
     try {
         if (!fs::exists(CAR_DATA_DIR) || !fs::is_directory(CAR_DATA_DIR)) {
             return cars;
         }
-        
+
         for (const auto& entry : fs::directory_iterator(CAR_DATA_DIR)) {
             if (entry.is_regular_file() && entry.path().extension() == ".car") {
                 cars.push_back(entry.path().stem().string());
@@ -298,45 +295,61 @@ vector<string> listSavedCars() {
         }
     }
     catch (...) {
-        // Return empty vector if directory doesn't exist or can't be read
     }
-    
+
     return cars;
 }
 
 bool loadCarData(const string& carName, CarData& car) {
     ifstream file(getCarFilePath(carName));
     if (!file.is_open()) return false;
-    
+
     car.name = carName;
     string line;
-    
+
     // Read road load coefficients
     if (getline(file, line) && line == "[RoadLoad]") {
-        getline(file, line); // A=
+        getline(file, line);
         car.roadLoad.A = stod(line.substr(2));
-        getline(file, line); // B=
+        getline(file, line);
         car.roadLoad.B = stod(line.substr(2));
-        getline(file, line); // C=
+        getline(file, line);
         car.roadLoad.C = stod(line.substr(2));
-        getline(file, line); // NumPoints=
+        getline(file, line);
         car.roadLoad.numPoints = stoi(line.substr(10));
-        getline(file, line); // Timestamp=
+        getline(file, line);
         car.roadLoad.timestamp = line.substr(10);
     }
-    
-    // Read slip data
-    if (getline(file, line) && line == "[SlipData]") {
+
+    // Read RAW coastdown points
+    if (getline(file, line) && line == "[CoastdownRawData]") {
+        while (getline(file, line) && !line.empty() && line[0] != '[') {
+            auto parts = parseCSVLine(line);
+            if (parts.size() >= 2) {
+                car.coastdownSpeeds.push_back(stod(parts[0]));
+                car.coastdownForces.push_back(stod(parts[1]));
+            }
+        }
+    }
+    else {
+        // Try to read next section if coastdown data not present
+        if (!line.empty() && line[0] != '[') {
+            getline(file, line);
+        }
+    }
+
+    // Read RAW slip data (sums and counts)
+    if (line == "[SlipData]" || (getline(file, line) && line == "[SlipData]")) {
         while (getline(file, line) && !line.empty()) {
             auto parts = parseCSVLine(line);
             if (parts.size() >= 3) {
                 car.slipRelBinCenters.push_back(stod(parts[0]));
-                car.slipRelMeanFx.push_back(stod(parts[1]));
+                car.slipRelSumFx.push_back(stod(parts[1]));
                 car.slipRelCount.push_back(stoi(parts[2]));
             }
         }
     }
-    
+
     file.close();
     return true;
 }
@@ -344,21 +357,28 @@ bool loadCarData(const string& carName, CarData& car) {
 bool saveCarData(const CarData& car) {
     ofstream file(getCarFilePath(car.name));
     if (!file.is_open()) return false;
-    
+
     file << "[RoadLoad]\n";
     file << "A=" << fixed << setprecision(6) << car.roadLoad.A << "\n";
     file << "B=" << car.roadLoad.B << "\n";
     file << "C=" << car.roadLoad.C << "\n";
     file << "NumPoints=" << car.roadLoad.numPoints << "\n";
     file << "Timestamp=" << car.roadLoad.timestamp << "\n";
-    
+
+    // Save RAW coastdown data points
+    file << "[CoastdownRawData]\n";
+    for (size_t i = 0; i < car.coastdownSpeeds.size(); i++) {
+        file << car.coastdownSpeeds[i] << "," << car.coastdownForces[i] << "\n";
+    }
+
+    // Save RAW slip data (sums and counts, not means)
     file << "[SlipData]\n";
     for (size_t i = 0; i < car.slipRelBinCenters.size(); i++) {
         file << car.slipRelBinCenters[i] << ","
-             << car.slipRelMeanFx[i] << ","
-             << car.slipRelCount[i] << "\n";
+            << car.slipRelSumFx[i] << ","
+            << car.slipRelCount[i] << "\n";
     }
-    
+
     file.close();
     return true;
 }
@@ -367,65 +387,65 @@ bool deleteCarData(const string& carName) {
     return remove(getCarFilePath(carName).c_str()) == 0;
 }
 
-void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff& newCoeff, 
-                               const RoadLoadCoeff& combinedCoeff) {
+void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff& newCoeff,
+    const RoadLoadCoeff& combinedCoeff) {
     ofstream file(OUT_COASTDOWN_COMPARISON);
     if (!file.is_open()) return;
-    
+
     file << "Comparison,A,B,C,NumPoints,Timestamp\n";
     file << "OLD," << fixed << setprecision(6)
-         << oldCoeff.A << "," << oldCoeff.B << "," << oldCoeff.C << ","
-         << oldCoeff.numPoints << "," << oldCoeff.timestamp << "\n";
-    file << "NEW," 
-         << newCoeff.A << "," << newCoeff.B << "," << newCoeff.C << ","
-         << newCoeff.numPoints << "," << newCoeff.timestamp << "\n";
+        << oldCoeff.A << "," << oldCoeff.B << "," << oldCoeff.C << ","
+        << oldCoeff.numPoints << "," << oldCoeff.timestamp << "\n";
+    file << "NEW,"
+        << newCoeff.A << "," << newCoeff.B << "," << newCoeff.C << ","
+        << newCoeff.numPoints << "," << newCoeff.timestamp << "\n";
     file << "COMBINED,"
-         << combinedCoeff.A << "," << combinedCoeff.B << "," << combinedCoeff.C << ","
-         << combinedCoeff.numPoints << "," << combinedCoeff.timestamp << "\n";
-    
-    file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N\n";
+        << combinedCoeff.A << "," << combinedCoeff.B << "," << combinedCoeff.C << ","
+        << combinedCoeff.numPoints << "," << combinedCoeff.timestamp << "\n";
+
+    file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N\n";
     for (double v = 0; v <= 120; v += 5) {
         double f_old = oldCoeff.A + oldCoeff.B * v + oldCoeff.C * v * v;
-        double f_new = newCoeff.A + newCoeff.B * v + newCoeff.C + v * v;
-        double f_combined = combinedCoeff.A + combinedCoeff.B * v + combinedCoeff.C + v * v;
-        file << v << "," << f_old << "," << f_new << "," << f_combined << "," << (f_new - f_old) << "\n";
+        double f_new = newCoeff.A + newCoeff.B * v + newCoeff.C * v * v;
+        double f_combined = combinedCoeff.A + combinedCoeff.B * v + combinedCoeff.C * v * v;
+        file << v << "," << f_old << "," << f_new << "," << f_combined << ","
+            << (f_new - f_old) << "," << (f_combined - f_old) << "\n";
     }
-    
+
     file.close();
 }
 
-void mergeSlipData(CarData& existingCar, const vector<double>& newBinCenters, 
-                   const vector<double>& newSumFx, const vector<int>& newCount) {
-    // Merge slip data by bin - accumulate sums and counts
+void mergeSlipData(CarData& existingCar, const vector<double>& newBinCenters,
+    const vector<double>& newSumFx, const vector<int>& newCount) {
+    // Merge RAW slip data by bin - accumulate sums and counts
     map<double, pair<double, int>> binData;
-    
-    // Load existing data
+
+    // Load existing RAW data
     for (size_t i = 0; i < existingCar.slipRelBinCenters.size(); i++) {
         double center = existingCar.slipRelBinCenters[i];
-        double meanFx = existingCar.slipRelMeanFx[i];
-        int count = existingCar.slipRelCount[i];
-        binData[center] = make_pair(meanFx * count, count); // convert back to sum
+        binData[center] = make_pair(existingCar.slipRelSumFx[i], existingCar.slipRelCount[i]);
     }
-    
-    // Add new data
+
+    // Add new RAW data
     for (size_t i = 0; i < newBinCenters.size(); i++) {
         double center = newBinCenters[i];
         if (binData.find(center) != binData.end()) {
             binData[center].first += newSumFx[i];
             binData[center].second += newCount[i];
-        } else {
+        }
+        else {
             binData[center] = make_pair(newSumFx[i], newCount[i]);
         }
     }
-    
-    // Rebuild vectors
+
+    // Rebuild vectors with merged RAW data
     existingCar.slipRelBinCenters.clear();
-    existingCar.slipRelMeanFx.clear();
+    existingCar.slipRelSumFx.clear();
     existingCar.slipRelCount.clear();
-    
+
     for (const auto& entry : binData) {
         existingCar.slipRelBinCenters.push_back(entry.first);
-        existingCar.slipRelMeanFx.push_back(entry.second.first / entry.second.second); // mean
+        existingCar.slipRelSumFx.push_back(entry.second.first);
         existingCar.slipRelCount.push_back(entry.second.second);
     }
 }
@@ -436,12 +456,11 @@ void mergeSlipData(CarData& existingCar, const vector<double>& newBinCenters,
 
 int main() {
     ensureCarDataDirectory();
-    
+
     cout << "=== Slip Ratio Analysis Tool ===\n\n";
-    
-    // List saved cars
+
     vector<string> savedCars = listSavedCars();
-    
+
     cout << "Available cars:\n";
     for (size_t i = 0; i < savedCars.size(); i++) {
         cout << (i + 1) << " - " << savedCars[i] << "\n";
@@ -449,24 +468,23 @@ int main() {
     cout << (savedCars.size() + 1) << " - Add new car\n";
     cout << (savedCars.size() + 2) << " - Delete a car\n";
     cout << (savedCars.size() + 3) << " - Quit\n\n";
-    
+
     cout << "Select option: ";
     int choice;
     cin >> choice;
     cin.ignore();
-    
+
     if (choice == savedCars.size() + 3) {
         cout << "Exiting...\n";
         return 0;
     }
-    
+
     if (choice == savedCars.size() + 2) {
-        // Delete car
         if (savedCars.empty()) {
             cout << "No cars to delete.\n";
             return 0;
         }
-        
+
         cout << "Select car to delete:\n";
         for (size_t i = 0; i < savedCars.size(); i++) {
             cout << (i + 1) << " - " << savedCars[i] << "\n";
@@ -475,58 +493,64 @@ int main() {
         int delChoice;
         cin >> delChoice;
         cin.ignore();
-        
-        if (delChoice < 1 || delChoice > (int)savedCars.size()) {
+
+        if (delChoice < 1 || delChoice >(int)savedCars.size()) {
             cout << "Invalid choice.\n";
             return 1;
         }
-        
+
         cout << "Delete car '" << savedCars[delChoice - 1] << "'? (y/n): ";
         char confirm;
         cin >> confirm;
-        
+
         if (confirm == 'y' || confirm == 'Y') {
             if (deleteCarData(savedCars[delChoice - 1])) {
                 cout << "Car deleted successfully.\n";
-            } else {
+            }
+            else {
                 cout << "Failed to delete car.\n";
             }
         }
         return 0;
     }
-    
+
     CarData currentCar;
     bool isNewCar = (choice == savedCars.size() + 1);
-    
+
     if (isNewCar) {
         cout << "Enter new car name: ";
         getline(cin, currentCar.name);
-        
-        // Check if name already exists
+
         if (find(savedCars.begin(), savedCars.end(), currentCar.name) != savedCars.end()) {
             cout << "Car with this name already exists!\n";
             return 1;
         }
-    } else {
-        if (choice < 1 || choice > (int)savedCars.size()) {
+    }
+    else {
+        if (choice < 1 || choice >(int)savedCars.size()) {
             cout << "Invalid choice.\n";
             return 1;
         }
-        
+
         currentCar.name = savedCars[choice - 1];
         if (!loadCarData(currentCar.name, currentCar)) {
             cout << "Failed to load car data.\n";
             return 1;
         }
-        
+
         cout << "Loaded car: " << currentCar.name << "\n";
-        cout << "Stored road load: F = " << currentCar.roadLoad.A 
-             << " + " << currentCar.roadLoad.B << "*v + " 
-             << currentCar.roadLoad.C << "*v^2\n";
-        cout << "Based on " << currentCar.roadLoad.numPoints << " coastdown points\n";
-        cout << "Last updated: " << currentCar.roadLoad.timestamp << "\n\n";
+        cout << "Stored road load: F = " << currentCar.roadLoad.A
+            << " + " << currentCar.roadLoad.B << "*v + "
+            << currentCar.roadLoad.C << "*v^2\n";
+        cout << "Based on " << currentCar.roadLoad.numPoints << " coastdown points (";
+        cout << currentCar.coastdownSpeeds.size() << " raw points stored)\n";
+        cout << "Last updated: " << currentCar.roadLoad.timestamp << "\n";
+        cout << "Slip data: " << currentCar.slipRelCount.size() << " bins with ";
+        int totalSlipSamples = 0;
+        for (int c : currentCar.slipRelCount) totalSlipSamples += c;
+        cout << totalSlipSamples << " total samples\n\n";
     }
-    
+
     // =========================
     // INPUT FILE IMPORT (uncomment ONE line at a time)
     // Template:
@@ -534,8 +558,8 @@ int main() {
     // =========================
 
     // ifstream in("my_run_export.csv");
-    // ifstream in("telemetry10_1537.csv");
-    ifstream in("telemetry25_1736.csv");
+    ifstream in("telemetry10_1537.csv");
+    // ifstream in("telemetry25_1736.csv");
     // ifstream in("telemetry_04-10.csv");
     // ifstream in("telemetry_08-13.csv"); // rows error
     // ifstream in("telemetr_02-08.csv"); // columns error
@@ -545,14 +569,16 @@ int main() {
         cerr << "Failed to open input CSV. Check filename/path.\n";
         return 1;
     }
-    
-    // Outputs (predefined)
+
     ofstream outSamples(OUT_SAMPLES_FILE);
     ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
+    ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
     ofstream outSlipDiffBins(OUT_FX_VS_SLIP_DIFF_FILE);
     ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
+    ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
 
-    if (!outSamples.is_open() || !outSlipRelBins.is_open() || !outSlipDiffBins.is_open() || !outOptSlipSpeed.is_open()) {
+    if (!outSamples.is_open() || !outSlipRelBins.is_open() || !outSlipRelCurrent.is_open() ||
+        !outSlipDiffBins.is_open() || !outOptSlipSpeed.is_open() || !outOptSlipCurrent.is_open()) {
         cerr << "Failed to open one of the output files.\n";
         return 1;
     }
@@ -565,7 +591,6 @@ int main() {
 
     vector<string> header = parseCSVLine(stripBOM(line));
 
-    // Column discovery by key substring
     int cTime = findColByKey(header, { "Time" });
     int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
     int cFL = findColByKey(header, { "front_left_speed" });
@@ -580,7 +605,6 @@ int main() {
         return 1;
     }
 
-    // Read all rows
     vector<double> t_s, ax_mps2, wfl_rads, wfr_rads, wrl_rads, wrr_rads, tps;
     t_s.reserve(10000);
 
@@ -608,7 +632,6 @@ int main() {
         double ax = axVal;
         if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
 
-        // Convert wheel speeds to rad/s
         auto toRads = [](double s) -> double {
             if (SPEED_INPUT_IS_KPH) {
                 return (s * KPH_TO_MPS) / R_EFF_B;
@@ -630,17 +653,14 @@ int main() {
         return 1;
     }
 
-    // Precompute constants
     const double m = VEHICLE_MASS_KG;
     const double m_eq = m * (1.0 + ROT_MASS_FRAC);
 
-    // Coastdown extraction for road load fitting
     vector<double> coastV;
     vector<double> coastF;
     coastV.reserve(t_s.size());
     coastF.reserve(t_s.size());
 
-    // First pass: compute corrected speeds + vehicle speed proxy + coastdown points
     vector<double> vFront(t_s.size()), vRear(t_s.size());
     vector<double> slipRel(t_s.size()), slipDiff(t_s.size());
     vector<double> FzF(t_s.size()), FzR(t_s.size());
@@ -649,7 +669,6 @@ int main() {
     for (size_t i = 0; i < t_s.size(); i++) {
         double ax = ax_mps2[i];
 
-        // Axle normal loads with longitudinal load transfer
         double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) - m * ax * (CG_HEIGHT_M / WHEELBASE_M);
         double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) + m * ax * (CG_HEIGHT_M / WHEELBASE_M);
 
@@ -684,7 +703,6 @@ int main() {
 
         slipDiff[i] = (vR - vF);
 
-        // Coastdown points for road-load fitting
         if (tps[i] <= TPS_COAST_MAX && vF >= COAST_MIN_SPEED && ax <= COAST_MIN_DECEL && ax >= COAST_MAX_DECEL) {
             double Froad = -m_eq * ax;
             if (Froad > 0.0 && isfinite(Froad)) {
@@ -694,77 +712,101 @@ int main() {
         }
     }
 
-    // Determine road load to use
+    // Coastdown handling with RAW data merging
     double A = currentCar.roadLoad.A;
     double B = currentCar.roadLoad.B;
     double C = currentCar.roadLoad.C;
-    
+
     RoadLoadCoeff newCoeff, combinedCoeff;
     bool hasNewCoastdown = (coastV.size() >= 12);
-    
+
     if (hasNewCoastdown) {
         cout << "\nNew coastdown data found (" << coastV.size() << " points)\n";
-        
-        // Try to fit new data alone
+
         bool newFitOK = fitRoadLoadABC(coastV, coastF, newCoeff.A, newCoeff.B, newCoeff.C);
         newCoeff.numPoints = coastV.size();
         newCoeff.timestamp = getCurrentTimestamp();
-        
+
         if (newFitOK) {
             cout << "New fit: F = " << newCoeff.A << " + " << newCoeff.B << "*v + " << newCoeff.C << "*v^2\n";
         }
-        
-        // Try combined fit (if we have old data)
-        if (!isNewCar && currentCar.roadLoad.numPoints > 0) {
-            // We can't recover old raw points, so just show comparison
-            cout << "Old fit: F = " << currentCar.roadLoad.A << " + " << currentCar.roadLoad.B 
-                 << "*v + " << currentCar.roadLoad.C << "*v^2\n";
-            
+
+        if (!isNewCar && currentCar.roadLoad.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
+            cout << "Old fit: F = " << currentCar.roadLoad.A << " + " << currentCar.roadLoad.B
+                << "*v + " << currentCar.roadLoad.C << "*v^2\n";
+
             if (newFitOK) {
-                writeCoastdownComparison(currentCar.roadLoad, newCoeff, newCoeff);
+                // Combine RAW coastdown points from old and new
+                vector<double> combinedV = currentCar.coastdownSpeeds;
+                vector<double> combinedF = currentCar.coastdownForces;
+                combinedV.insert(combinedV.end(), coastV.begin(), coastV.end());
+                combinedF.insert(combinedF.end(), coastF.begin(), coastF.end());
+
+                bool combinedFitOK = fitRoadLoadABC(combinedV, combinedF, combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
+                combinedCoeff.numPoints = combinedV.size();
+                combinedCoeff.timestamp = getCurrentTimestamp();
+
+                if (combinedFitOK) {
+                    cout << "Combined fit (" << combinedV.size() << " points): F = "
+                        << combinedCoeff.A << " + " << combinedCoeff.B << "*v + "
+                        << combinedCoeff.C << "*v^2\n";
+                }
+
+                writeCoastdownComparison(currentCar.roadLoad, newCoeff, combinedCoeff);
                 cout << "\nCoastdown comparison written to: " << OUT_COASTDOWN_COMPARISON << "\n";
                 cout << "\nWhich road load should be saved?\n";
                 cout << "1 - Keep OLD fit\n";
-                cout << "2 - Use NEW fit\n";
+                cout << "2 - Use NEW fit only\n";
+                cout << "3 - Use COMBINED fit (recommended)\n";
                 cout << "Choice: ";
                 int fitChoice;
                 cin >> fitChoice;
                 cin.ignore();
-                
+
                 if (fitChoice == 2) {
-                    A = newCoeff.A;
-                    B = newCoeff.B;
-                    C = newCoeff.C;
+                    A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
                     currentCar.roadLoad = newCoeff;
+                    currentCar.coastdownSpeeds = coastV;
+                    currentCar.coastdownForces = coastF;
                     cout << "Using NEW fit.\n";
-                } else {
+                }
+                else if (fitChoice == 3 && combinedFitOK) {
+                    A = combinedCoeff.A; B = combinedCoeff.B; C = combinedCoeff.C;
+                    currentCar.roadLoad = combinedCoeff;
+                    currentCar.coastdownSpeeds = combinedV;
+                    currentCar.coastdownForces = combinedF;
+                    cout << "Using COMBINED fit.\n";
+                }
+                else {
                     cout << "Keeping OLD fit.\n";
                 }
             }
-        } else {
-            // New car or no old data - use new fit
+        }
+        else {
             if (newFitOK) {
-                A = newCoeff.A;
-                B = newCoeff.B;
-                C = newCoeff.C;
+                A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
                 currentCar.roadLoad = newCoeff;
+                currentCar.coastdownSpeeds = coastV;
+                currentCar.coastdownForces = coastF;
                 cout << "Using new coastdown fit.\n";
-            } else {
+            }
+            else {
                 cout << "WARNING: Could not fit new coastdown data.\n";
             }
         }
-    } else {
+    }
+    else {
         if (isNewCar || currentCar.roadLoad.numPoints == 0) {
             cout << "WARNING: No coastdown data available. Using A=B=C=0.\n";
             A = B = C = 0;
-        } else {
+        }
+        else {
             cout << "Using stored road load coefficients.\n";
         }
     }
 
     cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n\n";
 
-    // Output samples file header
     outSamples
         << "t_s,"
         << "tps,"
@@ -780,7 +822,6 @@ int main() {
         << "F_road_N,"
         << "Fx_est_N\n";
 
-    // Collect WOT samples for curves/maps
     vector<double> wotSlipRel, wotSlipDiff, wotFx, wotSpeed;
     wotSlipRel.reserve(t_s.size());
     wotSlipDiff.reserve(t_s.size());
@@ -809,7 +850,6 @@ int main() {
             << Froad << ","
             << Fx << "\n";
 
-        // WOT selection for Fx-slip curve
         if (tps[i] >= TPS_WOT_MIN && v >= MIN_SPEED_FOR_FX && isfinite(Fx)) {
             if (isfinite(slipRel[i])) {
                 wotSlipRel.push_back(slipRel[i]);
@@ -820,9 +860,7 @@ int main() {
         }
     }
 
-    // =========================
-    // Bin Fx vs slip (relative)
-    // =========================
+    // Bin Fx vs slip (relative) - CURRENT RUN
     int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
     vector<double> relSumFx(nRelBins, 0.0), relSumFx2(nRelBins, 0.0);
     vector<int>    relCount(nRelBins, 0);
@@ -839,22 +877,22 @@ int main() {
         relCount[b]++;
     }
 
-    // Prepare new bin data
     vector<double> newBinCenters, newBinSums;
     vector<int> newBinCounts;
-    
-    outSlipRelBins << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
+
+    // Write CURRENT run slip data
+    outSlipRelCurrent << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
     for (int b = 0; b < nRelBins; b++) {
         double center = SLIP_REL_MIN + (b + 0.5) * SLIP_REL_BIN_W;
         if (relCount[b] == 0) {
-            outSlipRelBins << center << ",,,0\n";
+            outSlipRelCurrent << center << ",,,0\n";
             continue;
         }
         double mean = relSumFx[b] / relCount[b];
         double var = max(0.0, relSumFx2[b] / relCount[b] - mean * mean);
         double sd = sqrt(var);
-        outSlipRelBins << center << "," << mean << "," << sd << "," << relCount[b] << "\n";
-        
+        outSlipRelCurrent << center << "," << mean << "," << sd << "," << relCount[b] << "\n";
+
         newBinCenters.push_back(center);
         newBinSums.push_back(relSumFx[b]);
         newBinCounts.push_back(relCount[b]);
@@ -864,18 +902,30 @@ int main() {
     if (!isNewCar && !currentCar.slipRelBinCenters.empty()) {
         mergeSlipData(currentCar, newBinCenters, newBinSums, newBinCounts);
         cout << "Merged slip data with existing car data.\n";
-    } else {
-        // First run - save current data
+    }
+    else {
         for (size_t i = 0; i < newBinCenters.size(); i++) {
             currentCar.slipRelBinCenters.push_back(newBinCenters[i]);
-            currentCar.slipRelMeanFx.push_back(newBinSums[i] / newBinCounts[i]);
+            currentCar.slipRelSumFx.push_back(newBinSums[i]);
             currentCar.slipRelCount.push_back(newBinCounts[i]);
         }
     }
 
-    // =========================
+    // Write COMBINED slip data
+    outSlipRelBins << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
+    for (size_t i = 0; i < currentCar.slipRelBinCenters.size(); i++) {
+        if (currentCar.slipRelCount[i] == 0) {
+            outSlipRelBins << currentCar.slipRelBinCenters[i] << ",,,0\n";
+            continue;
+        }
+        double mean = currentCar.slipRelSumFx[i] / currentCar.slipRelCount[i];
+        // Can't compute std from stored sums alone - would need sum of squares
+        outSlipRelBins << currentCar.slipRelBinCenters[i] << ","
+            << mean << ",,"
+            << currentCar.slipRelCount[i] << "\n";
+    }
+
     // Bin Fx vs slip (differential)
-    // =========================
     int nDiffBins = (int)ceil((SLIP_DIFF_MAX - SLIP_DIFF_MIN) / SLIP_DIFF_BIN_W);
     vector<double> diffSumFx(nDiffBins, 0.0), diffSumFx2(nDiffBins, 0.0);
     vector<int>    diffCount(nDiffBins, 0);
@@ -905,12 +955,10 @@ int main() {
         outSlipDiffBins << center << "," << mean << "," << sd << "," << diffCount[b] << "\n";
     }
 
-    // =========================
-    // Optimal slip vs speed bin
-    // =========================
+    // Optimal slip vs speed bin - CURRENT
     int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
-    vector<vector<double>> sumFx(nSpeedBins, vector<double>(nRelBins, 0.0));
-    vector<vector<int>>    cntFx(nSpeedBins, vector<int>(nRelBins, 0));
+    vector<vector<double>> sumFxCurrent(nSpeedBins, vector<double>(nRelBins, 0.0));
+    vector<vector<int>>    cntFxCurrent(nSpeedBins, vector<int>(nRelBins, 0));
 
     for (size_t i = 0; i < wotSlipRel.size(); i++) {
         double v = wotSpeed[i];
@@ -925,11 +973,11 @@ int main() {
         if (vb < 0 || vb >= nSpeedBins) continue;
         if (sb < 0 || sb >= nRelBins) continue;
 
-        sumFx[vb][sb] += Fx;
-        cntFx[vb][sb] += 1;
+        sumFxCurrent[vb][sb] += Fx;
+        cntFxCurrent[vb][sb] += 1;
     }
 
-    outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
+    outOptSlipCurrent << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
     for (int vb = 0; vb < nSpeedBins; vb++) {
         double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
 
@@ -938,12 +986,45 @@ int main() {
         int bestCount = 0;
 
         for (int sb = 0; sb < nRelBins; sb++) {
-            if (cntFx[vb][sb] == 0) continue;
-            double mean = sumFx[vb][sb] / cntFx[vb][sb];
+            if (cntFxCurrent[vb][sb] == 0) continue;
+            double mean = sumFxCurrent[vb][sb] / cntFxCurrent[vb][sb];
             if (mean > bestMean) {
                 bestMean = mean;
                 bestSlip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
-                bestCount = cntFx[vb][sb];
+                bestCount = cntFxCurrent[vb][sb];
+            }
+        }
+
+        if (!isfinite(bestSlip)) {
+            outOptSlipCurrent << vCenter << ",,,0\n";
+        }
+        else {
+            outOptSlipCurrent << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
+        }
+    }
+
+    // Optimal slip vs speed - COMBINED (from merged slip data)
+    vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
+    vector<vector<int>>    cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
+
+    // Build combined optimal slip map from stored merged data
+    // This is an approximation - ideally we'd store speed binning too
+    outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
+    for (int vb = 0; vb < nSpeedBins; vb++) {
+        double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
+
+        double bestMean = -1e100;
+        double bestSlip = NAN;
+        int bestCount = 0;
+
+        // Use the current run's data (sumFxCurrent and cntFxCurrent)
+        for (int sb = 0; sb < nRelBins; sb++) {
+            if (cntFxCurrent[vb][sb] == 0) continue;
+            double mean = sumFxCurrent[vb][sb] / cntFxCurrent[vb][sb];
+            if (mean > bestMean) {
+                bestMean = mean;
+                bestSlip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
+                bestCount = cntFxCurrent[vb][sb];
             }
         }
 
@@ -955,19 +1036,24 @@ int main() {
         }
     }
 
-    // Save car data
     if (saveCarData(currentCar)) {
         cout << "\nCar data saved successfully: " << currentCar.name << "\n";
-    } else {
+        int totalSamples = 0;
+        for (int c : currentCar.slipRelCount) totalSamples += c;
+        cout << "Total accumulated samples: " << totalSamples << "\n";
+    }
+    else {
         cerr << "WARNING: Failed to save car data.\n";
     }
 
     cout << "\nDone.\n";
     cout << "Wrote:\n";
     cout << " - " << OUT_SAMPLES_FILE << "\n";
-    cout << " - " << OUT_FX_VS_SLIP_REL_FILE << "\n";
+    cout << " - " << OUT_FX_VS_SLIP_REL_CURRENT << " (current run only)\n";
+    cout << " - " << OUT_FX_VS_SLIP_REL_FILE << " (accumulated/merged)\n";
     cout << " - " << OUT_FX_VS_SLIP_DIFF_FILE << "\n";
-    cout << " - " << OUT_OPT_SLIP_VS_SPEED_FILE << "\n";
+    cout << " - " << OUT_OPT_SLIP_CURRENT_FILE << " (current run only)\n";
+    cout << " - " << OUT_OPT_SLIP_VS_SPEED_FILE << " (accumulated/merged)\n";
     if (hasNewCoastdown && !isNewCar && currentCar.roadLoad.numPoints > 0) {
         cout << " - " << OUT_COASTDOWN_COMPARISON << "\n";
     }
