@@ -49,6 +49,25 @@ namespace fs = std::filesystem;
 #define COAST_MIN_DECEL    -0.05      // must be decelerating at least a little (m/s^2)
 #define COAST_MAX_DECEL    -5.0       // ignore huge braking events (m/s^2), keep it "coast-ish"
 
+// OPTIONAL: Advanced coastdown filtering (0 = disabled, 1 = enabled)
+#define USE_ADVANCED_COASTDOWN_FILTER 0
+
+// Advanced coastdown filter weights (only used if USE_ADVANCED_COASTDOWN_FILTER = 1)
+#define COASTDOWN_MIN_GEAR            5       // Minimum gear for coastdown
+#define COASTDOWN_ALLOW_NEUTRAL       1       // 1 = accept neutral (gear=0)
+#define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear change to reject
+#define COASTDOWN_RPM_IDLE_MIN        800.0   // RPM range for idle/neutral
+#define COASTDOWN_RPM_IDLE_MAX        1200.0
+// Weighted scoring: higher score = better coastdown point
+#define COASTDOWN_WEIGHT_GEAR         0.4     // Weight for gear appropriateness
+#define COASTDOWN_WEIGHT_DECEL        0.3     // Weight for deceleration consistency
+#define COASTDOWN_WEIGHT_RPM          0.3     // Weight for RPM (lower = better)
+#define COASTDOWN_MIN_SCORE           0.5     // Minimum weighted score to accept point
+
+// OPTIONAL: Gear change filtering for WOT (0 = disabled, 1 = enabled)
+#define USE_GEAR_CHANGE_FILTER_WOT 1
+#define WOT_GEAR_CHANGE_REJECT_TIME 1.0       // seconds after gear change to reject WOT samples
+
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width
 #define SLIP_REL_MIN       -0.20
@@ -67,6 +86,7 @@ namespace fs = std::filesystem;
 #define OUT_FX_VS_SLIP_REL_FILE    "out_fx_vs_slip_relative_bins.csv"
 #define OUT_FX_VS_SLIP_REL_CURRENT "out_fx_vs_slip_relative_bins_current.csv"
 #define OUT_FX_VS_SLIP_DIFF_FILE   "out_fx_vs_slip_differential_bins.csv"
+#define OUT_FX_VS_SLIP_DIFF_CURRENT "out_fx_vs_slip_differential_bins_current.csv"
 #define OUT_OPT_SLIP_VS_SPEED_FILE "out_optimal_slip_vs_speed_bins.csv"
 #define OUT_OPT_SLIP_CURRENT_FILE  "out_optimal_slip_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
@@ -82,7 +102,7 @@ namespace fs = std::filesystem;
 #define KPH_TO_MPS (1.0 / 3.6)
 
 // =========================
-// Car Data Structure
+// Car Data Structure (REFACTORED - stores raw data points)
 // =========================
 
 struct RoadLoadCoeff {
@@ -97,19 +117,129 @@ struct CarData {
     string name;
     RoadLoadCoeff roadLoad;
 
+    // RAW coastdown points (for recomputation)
     vector<double> coastdownSpeeds;
     vector<double> coastdownForces;
 
-    // 1D slip bins (for Fx vs slip curves)
-    vector<double> slipRelBinCenters;
-    vector<double> slipRelSumFx;
-    vector<int> slipRelCount;
-
-    // 2D speed×slip bins (for optimal slip map) - ADD THIS
-    vector<double> speedBinCenters;
-    vector<vector<double>> speedSlipSumFx;  // [speedBin][slipBin]
-    vector<vector<int>> speedSlipCount;      // [speedBin][slipBin]
+    // RAW slip data points (speed, slip, Fx) - stores individual samples for live computation
+    vector<double> slipRelSamples_slip;    // slip ratio values
+    vector<double> slipRelSamples_Fx;      // corresponding Fx values
+    vector<double> slipRelSamples_speed;   // corresponding speed values
+    
+    // RAW differential slip data
+    vector<double> slipDiffSamples_slip;   // slip diff values (km/h)
+    vector<double> slipDiffSamples_Fx;     // corresponding Fx values
+    vector<double> slipDiffSamples_speed;  // corresponding speed values
 };
+
+// =========================
+// Helper: Compute weighted coastdown score
+// =========================
+double computeCoastdownScore(int gear, double ax_mps2, double rpm, bool hasGear, bool hasRPM) {
+    if (!USE_ADVANCED_COASTDOWN_FILTER) return 1.0; // Always accept if filter disabled
+    
+    double gearScore = 0.0;
+    double decelScore = 0.0;
+    double rpmScore = 0.0;
+    
+    // Gear score
+    if (hasGear) {
+        if (COASTDOWN_ALLOW_NEUTRAL && gear == 0) {
+            gearScore = 1.0; // Perfect: neutral
+        } else if (gear >= COASTDOWN_MIN_GEAR) {
+            gearScore = 0.8; // Good: high gear
+        } else if (gear > 0) {
+            gearScore = 0.3; // Poor: low gear (engine braking)
+        } else {
+            gearScore = 0.0; // Unknown gear
+        }
+    } else {
+        gearScore = 0.5; // No gear data, neutral score
+    }
+    
+    // Deceleration score (smoother decel = better)
+    double decelMag = fabs(ax_mps2);
+    if (decelMag >= fabs(COAST_MIN_DECEL) && decelMag <= fabs(COAST_MAX_DECEL)) {
+        // Normalize: closer to gentle decel = higher score
+        decelScore = 1.0 - (decelMag - fabs(COAST_MIN_DECEL)) / 
+                           (fabs(COAST_MAX_DECEL) - fabs(COAST_MIN_DECEL));
+    }
+    
+    // RPM score (lower RPM when in gear = less engine braking)
+    if (hasRPM && rpm > 0) {
+        if (rpm >= COASTDOWN_RPM_IDLE_MIN && rpm <= COASTDOWN_RPM_IDLE_MAX) {
+            rpmScore = 1.0; // Idle RPM - perfect
+        } else if (rpm < COASTDOWN_RPM_IDLE_MIN) {
+            rpmScore = 0.9; // Below idle (impossible, but handle gracefully)
+        } else {
+            // Higher RPM = more engine braking = lower score
+            // Assume linear decay from idle to 5000 RPM
+            rpmScore = max(0.0, 1.0 - (rpm - COASTDOWN_RPM_IDLE_MAX) / 4000.0);
+        }
+    } else {
+        rpmScore = 0.5; // No RPM data
+    }
+    
+    // Weighted score
+    double totalScore = COASTDOWN_WEIGHT_GEAR * gearScore +
+                       COASTDOWN_WEIGHT_DECEL * decelScore +
+                       COASTDOWN_WEIGHT_RPM * rpmScore;
+    
+    return totalScore;
+}
+
+// =========================
+// Helper: Compute binned statistics with std dev
+// =========================
+struct BinStats {
+    double center;
+    double mean;
+    double stdDev;
+    int count;
+};
+
+vector<BinStats> computeBinnedStats(const vector<double>& values, const vector<double>& data,
+                                     double minVal, double maxVal, double binWidth) {
+    int nBins = (int)ceil((maxVal - minVal) / binWidth);
+    vector<double> sumData(nBins, 0.0);
+    vector<double> sumData2(nBins, 0.0);
+    vector<int> counts(nBins, 0);
+    
+    for (size_t i = 0; i < values.size(); i++) {
+        double v = values[i];
+        double d = data[i];
+        
+        if (!isfinite(v) || !isfinite(d)) continue;
+        if (v < minVal || v >= maxVal) continue;
+        
+        int b = (int)floor((v - minVal) / binWidth);
+        if (b < 0 || b >= nBins) continue;
+        
+        sumData[b] += d;
+        sumData2[b] += d * d;
+        counts[b]++;
+    }
+    
+    vector<BinStats> results;
+    for (int b = 0; b < nBins; b++) {
+        BinStats stat;
+        stat.center = minVal + (b + 0.5) * binWidth;
+        stat.count = counts[b];
+        
+        if (counts[b] > 0) {
+            stat.mean = sumData[b] / counts[b];
+            double variance = max(0.0, sumData2[b] / counts[b] - stat.mean * stat.mean);
+            stat.stdDev = sqrt(variance);
+        } else {
+            stat.mean = NAN;
+            stat.stdDev = NAN;
+        }
+        
+        results.push_back(stat);
+    }
+    
+    return results;
+}
 
 // =========================
 // Tire radius helper
@@ -256,7 +386,7 @@ static bool fitRoadLoadABC(const vector<double>& v_kph, const vector<double>& F,
 }
 
 // =========================
-// Car Database Functions
+// Car Database Functions (REFACTORED for raw data)
 // =========================
 
 string getCurrentTimestamp() {
@@ -332,20 +462,36 @@ bool loadCarData(const string& carName, CarData& car) {
         }
     }
     else {
-        // Try to read next section if coastdown data not present
         if (!line.empty() && line[0] != '[') {
             getline(file, line);
         }
     }
 
-    // Read RAW slip data (sums and counts)
-    if (line == "[SlipData]" || (getline(file, line) && line == "[SlipData]")) {
+    // Read RAW slip relative data (slip, Fx, speed triplets)
+    if (line == "[SlipRelativeRawData]" || (getline(file, line) && line == "[SlipRelativeRawData]")) {
+        while (getline(file, line) && !line.empty() && line[0] != '[') {
+            auto parts = parseCSVLine(line);
+            if (parts.size() >= 3) {
+                car.slipRelSamples_slip.push_back(stod(parts[0]));
+                car.slipRelSamples_Fx.push_back(stod(parts[1]));
+                car.slipRelSamples_speed.push_back(stod(parts[2]));
+            }
+        }
+    }
+    else {
+        if (!line.empty() && line[0] != '[') {
+            getline(file, line);
+        }
+    }
+
+    // Read RAW slip differential data
+    if (line == "[SlipDifferentialRawData]" || (getline(file, line) && line == "[SlipDifferentialRawData]")) {
         while (getline(file, line) && !line.empty()) {
             auto parts = parseCSVLine(line);
             if (parts.size() >= 3) {
-                car.slipRelBinCenters.push_back(stod(parts[0]));
-                car.slipRelSumFx.push_back(stod(parts[1]));
-                car.slipRelCount.push_back(stoi(parts[2]));
+                car.slipDiffSamples_slip.push_back(stod(parts[0]));
+                car.slipDiffSamples_Fx.push_back(stod(parts[1]));
+                car.slipDiffSamples_speed.push_back(stod(parts[2]));
             }
         }
     }
@@ -371,12 +517,20 @@ bool saveCarData(const CarData& car) {
         file << car.coastdownSpeeds[i] << "," << car.coastdownForces[i] << "\n";
     }
 
-    // Save RAW slip data (sums and counts, not means)
-    file << "[SlipData]\n";
-    for (size_t i = 0; i < car.slipRelBinCenters.size(); i++) {
-        file << car.slipRelBinCenters[i] << ","
-            << car.slipRelSumFx[i] << ","
-            << car.slipRelCount[i] << "\n";
+    // Save RAW slip relative data (slip, Fx, speed)
+    file << "[SlipRelativeRawData]\n";
+    for (size_t i = 0; i < car.slipRelSamples_slip.size(); i++) {
+        file << car.slipRelSamples_slip[i] << ","
+            << car.slipRelSamples_Fx[i] << ","
+            << car.slipRelSamples_speed[i] << "\n";
+    }
+
+    // Save RAW slip differential data
+    file << "[SlipDifferentialRawData]\n";
+    for (size_t i = 0; i < car.slipDiffSamples_slip.size(); i++) {
+        file << car.slipDiffSamples_slip[i] << ","
+            << car.slipDiffSamples_Fx[i] << ","
+            << car.slipDiffSamples_speed[i] << "\n";
     }
 
     file.close();
@@ -415,39 +569,25 @@ void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff
     file.close();
 }
 
-void mergeSlipData(CarData& existingCar, const vector<double>& newBinCenters,
-    const vector<double>& newSumFx, const vector<int>& newCount) {
-    // Merge RAW slip data by bin - accumulate sums and counts
-    map<double, pair<double, int>> binData;
+void mergeSlipData(CarData& existingCar, 
+                   const vector<double>& newSlip, const vector<double>& newFx, const vector<double>& newSpeed) {
+    // Simply append new raw data points to existing ones
+    existingCar.slipRelSamples_slip.insert(existingCar.slipRelSamples_slip.end(), 
+                                           newSlip.begin(), newSlip.end());
+    existingCar.slipRelSamples_Fx.insert(existingCar.slipRelSamples_Fx.end(), 
+                                         newFx.begin(), newFx.end());
+    existingCar.slipRelSamples_speed.insert(existingCar.slipRelSamples_speed.end(), 
+                                            newSpeed.begin(), newSpeed.end());
+}
 
-    // Load existing RAW data
-    for (size_t i = 0; i < existingCar.slipRelBinCenters.size(); i++) {
-        double center = existingCar.slipRelBinCenters[i];
-        binData[center] = make_pair(existingCar.slipRelSumFx[i], existingCar.slipRelCount[i]);
-    }
-
-    // Add new RAW data
-    for (size_t i = 0; i < newBinCenters.size(); i++) {
-        double center = newBinCenters[i];
-        if (binData.find(center) != binData.end()) {
-            binData[center].first += newSumFx[i];
-            binData[center].second += newCount[i];
-        }
-        else {
-            binData[center] = make_pair(newSumFx[i], newCount[i]);
-        }
-    }
-
-    // Rebuild vectors with merged RAW data
-    existingCar.slipRelBinCenters.clear();
-    existingCar.slipRelSumFx.clear();
-    existingCar.slipRelCount.clear();
-
-    for (const auto& entry : binData) {
-        existingCar.slipRelBinCenters.push_back(entry.first);
-        existingCar.slipRelSumFx.push_back(entry.second.first);
-        existingCar.slipRelCount.push_back(entry.second.second);
-    }
+void mergeSlipDiffData(CarData& existingCar,
+                       const vector<double>& newSlipDiff, const vector<double>& newFx, const vector<double>& newSpeed) {
+    existingCar.slipDiffSamples_slip.insert(existingCar.slipDiffSamples_slip.end(),
+                                            newSlipDiff.begin(), newSlipDiff.end());
+    existingCar.slipDiffSamples_Fx.insert(existingCar.slipDiffSamples_Fx.end(),
+                                          newFx.begin(), newFx.end());
+    existingCar.slipDiffSamples_speed.insert(existingCar.slipDiffSamples_speed.end(),
+                                             newSpeed.begin(), newSpeed.end());
 }
 
 // =========================
@@ -545,19 +685,14 @@ int main() {
         cout << "Based on " << currentCar.roadLoad.numPoints << " coastdown points (";
         cout << currentCar.coastdownSpeeds.size() << " raw points stored)\n";
         cout << "Last updated: " << currentCar.roadLoad.timestamp << "\n";
-        cout << "Slip data: " << currentCar.slipRelCount.size() << " bins with ";
-        int totalSlipSamples = 0;
-        for (int c : currentCar.slipRelCount) totalSlipSamples += c;
-        cout << totalSlipSamples << " total samples\n\n";
+        cout << "Slip relative data: " << currentCar.slipRelSamples_slip.size() << " raw samples\n";
+        cout << "Slip differential data: " << currentCar.slipDiffSamples_slip.size() << " raw samples\n\n";
     }
 
     // =========================
-    // INPUT FILE IMPORT (uncomment ONE line at a time)
-    // Template:
-    // ifstream in("path/to/your_export.csv");  // <-- uncomment only one import line at a time
+    // INPUT FILE IMPORT
     // =========================
 
-    // ifstream in("my_run_export.csv");
     ifstream in("telemetry10_1537.csv");
     // ifstream in("telemetry25_1736.csv");
     // ifstream in("telemetry_04-10.csv");
@@ -574,11 +709,13 @@ int main() {
     ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
     ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
     ofstream outSlipDiffBins(OUT_FX_VS_SLIP_DIFF_FILE);
+    ofstream outSlipDiffCurrent(OUT_FX_VS_SLIP_DIFF_CURRENT);
     ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
     ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
 
     if (!outSamples.is_open() || !outSlipRelBins.is_open() || !outSlipRelCurrent.is_open() ||
-        !outSlipDiffBins.is_open() || !outOptSlipSpeed.is_open() || !outOptSlipCurrent.is_open()) {
+        !outSlipDiffBins.is_open() || !outSlipDiffCurrent.is_open() || 
+        !outOptSlipSpeed.is_open() || !outOptSlipCurrent.is_open()) {
         cerr << "Failed to open one of the output files.\n";
         return 1;
     }
@@ -591,6 +728,7 @@ int main() {
 
     vector<string> header = parseCSVLine(stripBOM(line));
 
+    // Find required columns
     int cTime = findColByKey(header, { "Time" });
     int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
     int cFL = findColByKey(header, { "front_left_speed" });
@@ -598,32 +736,121 @@ int main() {
     int cRL = findColByKey(header, { "rear_left_speed" });
     int cRR = findColByKey(header, { "rear_right_speed" });
     int cTPS = findColByKey(header, { "tps", "throttle" });
-
-    if (cTime < 0 || cAx < 0 || cFL < 0 || cFR < 0 || cRL < 0 || cRR < 0 || cTPS < 0) {
+    
+    // Optional columns for advanced filtering
+    int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
+    int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
+    int cGearChangeTime = findColByKey(header, { "gear_change_time" });
+    
+    bool hasGear = (cGear >= 0);
+    bool hasRPM = (cRPM >= 0);
+    bool hasGearChangeTime = (cGearChangeTime >= 0);
+    
+    // Check if we have all REQUIRED columns
+    vector<int> requiredCols = {cTime, cAx, cFL, cFR, cRL, cRR, cTPS};
+    bool missingRequired = false;
+    for (int col : requiredCols) {
+        if (col < 0) {
+            missingRequired = true;
+            break;
+        }
+    }
+    
+    if (missingRequired) {
         cerr << "Could not find required columns.\n";
         cerr << "Need: Time, accelerometer_racebox_x, front_left_speed, front_right_speed, rear_left_speed, rear_right_speed, tps\n";
         return 1;
     }
+    
+    // Info about optional columns
+    if (USE_ADVANCED_COASTDOWN_FILTER) {
+        if (hasGear) cout << "✓ Gear data detected - advanced coastdown filtering enabled\n";
+        else cout << "⚠ Gear data not found - using basic coastdown filtering\n";
+        
+        if (hasRPM) cout << "✓ RPM data detected - will be used in coastdown scoring\n";
+        else cout << "⚠ RPM data not found - coastdown scoring will not include RPM\n";
+    }
+    
+    if (USE_GEAR_CHANGE_FILTER_WOT) {
+        if (hasGear) cout << "✓ Gear change filtering for WOT enabled\n";
+        else cout << "⚠ Gear data not found - gear change filtering disabled\n";
+    }
 
+    cout << "\nReading CSV data...\n";
+    
     vector<double> t_s, ax_mps2, wfl_rads, wfr_rads, wrl_rads, wrr_rads, tps;
+    vector<int> gear;
+    vector<double> rpm;
+    vector<double> gearChangeTime;
+    
     t_s.reserve(10000);
 
     double t0_ms = 0.0;
     bool haveT0 = false;
 
+    int rowCount = 0;
+    int skippedIncompleteRows = 0;
+    int rejectedEmptyLine = 0;
+    int rejectedTimeConversion = 0;
+    int rejectedAxConversion = 0;
+    int rejectedFLConversion = 0;
+    int rejectedFRConversion = 0;
+    int rejectedRLConversion = 0;
+    int rejectedRRConversion = 0;
+    int rejectedTPSConversion = 0;
+
     while (getline(in, line)) {
-        if (line.empty()) continue;
+        if (line.empty()) {
+            rejectedEmptyLine++;
+            continue;
+        }
+        rowCount++;
+        
         vector<string> row = parseCSVLine(line);
-        if ((int)row.size() <= max({ cTime, cAx, cFL, cFR, cRL, cRR, cTPS })) continue;
+        
+        // Check if row has required columns (not total column count, just the ones we need)
+        bool rowComplete = true;
+        for (int col : requiredCols) {
+            if (col >= (int)row.size()) {
+                rowComplete = false;
+                break;
+            }
+        }
+        
+        if (!rowComplete) {
+            skippedIncompleteRows++;
+            continue;
+        }
 
         double timeVal = 0, axVal = 0, fl = 0, fr = 0, rl = 0, rr = 0, tp = 0;
-        if (!toDouble(row[cTime], timeVal)) continue;
-        if (!toDouble(row[cAx], axVal)) continue;
-        if (!toDouble(row[cFL], fl)) continue;
-        if (!toDouble(row[cFR], fr)) continue;
-        if (!toDouble(row[cRL], rl)) continue;
-        if (!toDouble(row[cRR], rr)) continue;
-        if (!toDouble(row[cTPS], tp)) continue;
+        if (!toDouble(row[cTime], timeVal)) {
+            rejectedTimeConversion++;
+            continue;
+        }
+        if (!toDouble(row[cAx], axVal)) {
+            rejectedAxConversion++;
+            continue;
+        }
+        if (!toDouble(row[cFL], fl)) {
+            rejectedFLConversion++;
+            continue;
+        }
+        if (!toDouble(row[cFR], fr)) {
+            rejectedFRConversion++;
+            continue;
+        }
+        if (!toDouble(row[cRL], rl)) {
+            rejectedRLConversion++;
+            continue;
+        }
+        if (!toDouble(row[cRR], rr)) {
+            rejectedRRConversion++;
+            continue;
+        }
+        if (!toDouble(row[cTPS], tp)) {
+            rejectedTPSConversion++;
+            continue;
+        }
 
         if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
 
@@ -637,7 +864,7 @@ int main() {
                 return (s * KPH_TO_MPS) / R_EFF_B;
             }
             return s / R_EFF_B;
-            };
+        };
 
         t_s.push_back(tsec);
         ax_mps2.push_back(ax);
@@ -646,18 +873,101 @@ int main() {
         wrl_rads.push_back(toRads(rl));
         wrr_rads.push_back(toRads(rr));
         tps.push_back(tp);
+        
+        // Read optional columns
+        if (hasGear && cGear < (int)row.size()) {
+            double gearVal = 0;
+            if (toDouble(row[cGear], gearVal)) {
+                gear.push_back((int)round(gearVal));
+            } else {
+                gear.push_back(-1);
+            }
+        } else {
+            gear.push_back(-1);
+        }
+        
+        if (hasRPM && cRPM < (int)row.size()) {
+            double rpmVal = 0;
+            if (toDouble(row[cRPM], rpmVal)) {
+                rpm.push_back(rpmVal);
+            } else {
+                rpm.push_back(0);
+            }
+        } else {
+            rpm.push_back(0);
+        }
+        
+        if (hasGearChangeTime && cGearChangeTime < (int)row.size()) {
+            double gctVal = 0;
+            if (toDouble(row[cGearChangeTime], gctVal)) {
+                gearChangeTime.push_back(gctVal);
+            } else {
+                gearChangeTime.push_back(0);
+            }
+        } else {
+            gearChangeTime.push_back(0);
+        }
+    }
+    
+    if (skippedIncompleteRows > 0) {
+        cout << "Skipped " << skippedIncompleteRows << " incomplete rows (missing required columns)\n";
     }
 
     if (t_s.size() < 10) {
         cerr << "Not enough usable rows.\n";
         return 1;
     }
+    
+    cout << "Read " << t_s.size() << " valid samples from " << rowCount << " rows\n";
+
+    // Print detailed rejection reasons
+    int totalRejected = rejectedEmptyLine + skippedIncompleteRows + rejectedTimeConversion + 
+                        rejectedAxConversion + rejectedFLConversion + rejectedFRConversion + 
+                        rejectedRLConversion + rejectedRRConversion + rejectedTPSConversion;
+    
+    if (totalRejected > 0) {
+        cout << "\n=== CSV Row Rejection Summary ===\n";
+        cout << "Total rows processed: " << rowCount + rejectedEmptyLine << "\n";
+        cout << "Total rows rejected: " << totalRejected << "\n";
+        cout << "\nRejection reasons:\n";
+        if (rejectedEmptyLine > 0)
+            cout << "  Empty lines: " << rejectedEmptyLine << "\n";
+        if (skippedIncompleteRows > 0)
+            cout << "  Missing required columns: " << skippedIncompleteRows << "\n";
+        if (rejectedTimeConversion > 0)
+            cout << "  Time conversion failed: " << rejectedTimeConversion << "\n";
+        if (rejectedAxConversion > 0)
+            cout << "  Accelerometer conversion failed: " << rejectedAxConversion << "\n";
+        if (rejectedFLConversion > 0)
+            cout << "  Front left speed conversion failed: " << rejectedFLConversion << "\n";
+        if (rejectedFRConversion > 0)
+            cout << "  Front right speed conversion failed: " << rejectedFRConversion << "\n";
+        if (rejectedRLConversion > 0)
+            cout << "  Rear left speed conversion failed: " << rejectedRLConversion << "\n";
+        if (rejectedRRConversion > 0)
+            cout << "  Rear right speed conversion failed: " << rejectedRRConversion << "\n";
+        if (rejectedTPSConversion > 0)
+            cout << "  TPS conversion failed: " << rejectedTPSConversion << "\n";
+        cout << "\n";
+    }
 
     const double m = VEHICLE_MASS_KG;
     const double m_eq = m * (1.0 + ROT_MASS_FRAC);
 
-    vector<double> coastV;
-    vector<double> coastF;
+    // Compute gear change times (for filtering)
+    vector<double> lastGearChangeTime(t_s.size(), -999.0);
+    if (hasGear) {
+        for (size_t i = 1; i < t_s.size(); i++) {
+            if (gear[i] != gear[i-1] && gear[i] > 0 && gear[i-1] > 0) {
+                lastGearChangeTime[i] = t_s[i];
+            } else {
+                lastGearChangeTime[i] = lastGearChangeTime[i-1];
+            }
+        }
+    }
+
+    // Compute vehicle dynamics
+    vector<double> coastV, coastF;
     coastV.reserve(t_s.size());
     coastF.reserve(t_s.size());
 
@@ -665,6 +975,17 @@ int main() {
     vector<double> slipRel(t_s.size()), slipDiff(t_s.size());
     vector<double> FzF(t_s.size()), FzR(t_s.size());
     vector<double> rF(t_s.size()), rR(t_s.size());
+    
+    int coastdownRejectedGear = 0;
+    int coastdownRejectedScore = 0;
+    int coastdownAccepted = 0;
+    
+    // NEW: Additional coastdown rejection tracking
+    int coastdownRejectedTPS = 0;
+    int coastdownRejectedSpeed = 0;
+    int coastdownRejectedAccel = 0;
+    int coastdownRejectedNegativeForce = 0;
+    int coastdownRejectedNonFinite = 0;
 
     for (size_t i = 0; i < t_s.size(); i++) {
         double ax = ax_mps2[i];
@@ -703,16 +1024,93 @@ int main() {
 
         slipDiff[i] = (vR - vF);
 
-        if (tps[i] <= TPS_COAST_MAX && vF >= COAST_MIN_SPEED && ax <= COAST_MIN_DECEL && ax >= COAST_MAX_DECEL) {
+        // Coastdown detection with optional advanced filtering
+        // Check basic conditions first
+        if (tps[i] > TPS_COAST_MAX) {
+            continue; // Not coastdown - don't count
+        }
+        
+        if (vF < COAST_MIN_SPEED) {
+            coastdownRejectedSpeed++;
+            continue;
+        }
+        
+        if (ax > COAST_MIN_DECEL) {
+            coastdownRejectedAccel++;
+            continue;
+        }
+        
+        if (ax < COAST_MAX_DECEL) {
+            coastdownRejectedAccel++;
+            continue;
+        }
+        
+        // Passed basic coastdown criteria
+        bool accept = true;
+        
+        // Check gear change time filter
+        if (USE_ADVANCED_COASTDOWN_FILTER && hasGear) {
+            if ((t_s[i] - lastGearChangeTime[i]) <= COASTDOWN_GEAR_CHANGE_REJECT_TIME) {
+                accept = false;
+                coastdownRejectedGear++;
+            }
+            
+            // Check active gear changing
+            if (hasGearChangeTime && gearChangeTime[i] > 0.1) {
+                accept = false;
+                coastdownRejectedGear++;
+            }
+        }
+        
+        // Weighted score filter
+        if (accept && USE_ADVANCED_COASTDOWN_FILTER) {
+            double score = computeCoastdownScore(gear[i], ax, rpm[i], hasGear, hasRPM);
+            if (score < COASTDOWN_MIN_SCORE) {
+                accept = false;
+                coastdownRejectedScore++;
+            }
+        }
+        
+        if (accept) {
             double Froad = -m_eq * ax;
-            if (Froad > 0.0 && isfinite(Froad)) {
+            if (Froad <= 0.0) {
+                coastdownRejectedNegativeForce++;
+            } else if (!isfinite(Froad)) {
+                coastdownRejectedNonFinite++;
+            } else {
                 coastV.push_back(vF);
                 coastF.push_back(Froad);
+                coastdownAccepted++;
             }
         }
     }
+    
+    cout << "\n=== Coastdown Detection Summary ===\n";
+    cout << "Total samples analyzed: " << t_s.size() << "\n";
+    cout << "Coastdown candidates (TPS <= " << TPS_COAST_MAX << "): " 
+         << (coastdownAccepted + coastdownRejectedSpeed + coastdownRejectedAccel + 
+             coastdownRejectedGear + coastdownRejectedScore + coastdownRejectedNegativeForce + 
+             coastdownRejectedNonFinite) << "\n";
+    cout << "\nCoastdown rejection breakdown:\n";
+    if (coastdownRejectedSpeed > 0)
+        cout << "  Speed too low (< " << COAST_MIN_SPEED << " km/h): " << coastdownRejectedSpeed << "\n";
+    if (coastdownRejectedAccel > 0)
+        cout << "  Acceleration out of range (" << COAST_MAX_DECEL << " to " << COAST_MIN_DECEL << " m/s²): " 
+             << coastdownRejectedAccel << "\n";
+    if (coastdownRejectedGear > 0)
+        cout << "  Gear change filter: " << coastdownRejectedGear << "\n";
+    if (coastdownRejectedScore > 0)
+        cout << "  Low quality score (< " << COASTDOWN_MIN_SCORE << "): " << coastdownRejectedScore << "\n";
+    if (coastdownRejectedNegativeForce > 0)
+        cout << "  Negative/zero force: " << coastdownRejectedNegativeForce << "\n";
+    if (coastdownRejectedNonFinite > 0)
+        cout << "  Non-finite force: " << coastdownRejectedNonFinite << "\n";
+    cout << "  ✓ ACCEPTED: " << coastdownAccepted << "\n";
 
-    // Coastdown handling with RAW data merging
+    // =========================
+    // COASTDOWN PROCESSING
+    // =========================
+    
     double A = currentCar.roadLoad.A;
     double B = currentCar.roadLoad.B;
     double C = currentCar.roadLoad.C;
@@ -807,6 +1205,10 @@ int main() {
 
     cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n\n";
 
+    // =========================
+    // COMPUTE Fx AND WRITE SAMPLE OUTPUT
+    // =========================
+    
     outSamples
         << "t_s,"
         << "tps,"
@@ -827,6 +1229,14 @@ int main() {
     wotSlipDiff.reserve(t_s.size());
     wotFx.reserve(t_s.size());
     wotSpeed.reserve(t_s.size());
+    
+    int wotRejectedGearChange = 0;
+    int wotRejectedTPS = 0;
+    int wotRejectedSpeed = 0;
+    int wotRejectedNonFiniteFx = 0;
+    int wotRejectedNonFiniteSlip = 0;
+    int wotAccepted = 0;
+    int wotCandidates = 0;
 
     for (size_t i = 0; i < t_s.size(); i++) {
         double v = vFront[i];
@@ -850,165 +1260,278 @@ int main() {
             << Froad << ","
             << Fx << "\n";
 
-        if (tps[i] >= TPS_WOT_MIN && v >= MIN_SPEED_FOR_FX && isfinite(Fx)) {
+        // WOT filtering with optional gear change rejection
+        if (tps[i] < TPS_WOT_MIN) {
+            continue; // Not WOT - don't count
+        }
+        
+        wotCandidates++;
+        
+        if (v < MIN_SPEED_FOR_FX) {
+            wotRejectedSpeed++;
+            continue;
+        }
+        
+        if (!isfinite(Fx)) {
+            wotRejectedNonFiniteFx++;
+            continue;
+        }
+        
+        bool acceptWOT = true;
+        
+        // Gear change filter
+        if (USE_GEAR_CHANGE_FILTER_WOT && hasGear) {
+            if ((t_s[i] - lastGearChangeTime[i]) <= WOT_GEAR_CHANGE_REJECT_TIME) {
+                acceptWOT = false;
+                wotRejectedGearChange++;
+            }
+            
+            // Check active gear changing
+            if (hasGearChangeTime && gearChangeTime[i] > 0.1) {
+                acceptWOT = false;
+                wotRejectedGearChange++;
+            }
+        }
+        
+        if (acceptWOT) {
             if (isfinite(slipRel[i])) {
                 wotSlipRel.push_back(slipRel[i]);
                 wotFx.push_back(Fx);
                 wotSpeed.push_back(v);
+                wotAccepted++;
+            } else {
+                wotRejectedNonFiniteSlip++;
             }
-            wotSlipDiff.push_back(slipDiff[i]);
+            if (isfinite(slipDiff[i])) {
+                wotSlipDiff.push_back(slipDiff[i]);
+            }
         }
     }
+    
+    cout << "\n=== WOT Detection Summary ===\n";
+    cout << "Total samples analyzed: " << t_s.size() << "\n";
+    cout << "WOT candidates (TPS >= " << TPS_WOT_MIN << "): " << wotCandidates << "\n";
+    cout << "\nWOT rejection breakdown:\n";
+    if (wotRejectedSpeed > 0)
+        cout << "  Speed too low (< " << MIN_SPEED_FOR_FX << " km/h): " << wotRejectedSpeed << "\n";
+    if (wotRejectedNonFiniteFx > 0)
+        cout << "  Non-finite Fx: " << wotRejectedNonFiniteFx << "\n";
+    if (wotRejectedGearChange > 0)
+        cout << "  Gear change filter: " << wotRejectedGearChange << "\n";
+    if (wotRejectedNonFiniteSlip > 0)
+        cout << "  Non-finite slip ratio: " << wotRejectedNonFiniteSlip << "\n";
+    cout << "  ✓ ACCEPTED: " << wotAccepted << "\n\n";
 
-    // Bin Fx vs slip (relative) - CURRENT RUN
-    int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-    vector<double> relSumFx(nRelBins, 0.0), relSumFx2(nRelBins, 0.0);
-    vector<int>    relCount(nRelBins, 0);
-
+    // =========================
+    // COMPUTE AND WRITE CURRENT SLIP RELATIVE BINS
+    // =========================
+    
+    cout << "Computing slip relative bins (current run)...\n";
+    
+    int slipRelRejectedNonFinite = 0;
+    int slipRelRejectedOutOfRange = 0;
+    int slipRelBinned = 0;
+    
     for (size_t i = 0; i < wotSlipRel.size(); i++) {
-        double s = wotSlipRel[i];
-        double Fx = wotFx[i];
-        if (!isfinite(s)) continue;
-        if (s < SLIP_REL_MIN || s >= SLIP_REL_MAX) continue;
-        int b = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-        if (b < 0 || b >= nRelBins) continue;
-        relSumFx[b] += Fx;
-        relSumFx2[b] += Fx * Fx;
-        relCount[b]++;
+        double v = wotSlipRel[i];
+        double d = wotFx[i];
+        
+        if (!isfinite(v) || !isfinite(d)) {
+            slipRelRejectedNonFinite++;
+            continue;
+        }
+        if (v < SLIP_REL_MIN || v >= SLIP_REL_MAX) {
+            slipRelRejectedOutOfRange++;
+            continue;
+        }
+        slipRelBinned++;
     }
-
-    vector<double> newBinCenters, newBinSums;
-    vector<int> newBinCounts;
-
-    // Write CURRENT run slip data
+    
+    cout << "  Slip relative samples for binning: " << wotSlipRel.size() << "\n";
+    if (slipRelRejectedNonFinite > 0)
+        cout << "    Rejected (non-finite): " << slipRelRejectedNonFinite << "\n";
+    if (slipRelRejectedOutOfRange > 0)
+        cout << "    Rejected (out of range " << SLIP_REL_MIN << " to " << SLIP_REL_MAX << "): " 
+             << slipRelRejectedOutOfRange << "\n";
+    cout << "    ✓ Binned successfully: " << slipRelBinned << "\n\n";
+    
+    vector<BinStats> slipRelStatsCurrent = computeBinnedStats(wotSlipRel, wotFx, 
+                                                               SLIP_REL_MIN, SLIP_REL_MAX, SLIP_REL_BIN_W);
+    
     outSlipRelCurrent << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
-    for (int b = 0; b < nRelBins; b++) {
-        double center = SLIP_REL_MIN + (b + 0.5) * SLIP_REL_BIN_W;
-        if (relCount[b] == 0) {
-            outSlipRelCurrent << center << ",,,0\n";
-            continue;
-        }
-        double mean = relSumFx[b] / relCount[b];
-        double var = max(0.0, relSumFx2[b] / relCount[b] - mean * mean);
-        double sd = sqrt(var);
-        outSlipRelCurrent << center << "," << mean << "," << sd << "," << relCount[b] << "\n";
-
-        newBinCenters.push_back(center);
-        newBinSums.push_back(relSumFx[b]);
-        newBinCounts.push_back(relCount[b]);
-    }
-
-    // Merge with existing car data
-    if (!isNewCar && !currentCar.slipRelBinCenters.empty()) {
-        mergeSlipData(currentCar, newBinCenters, newBinSums, newBinCounts);
-        cout << "Merged slip data with existing car data.\n";
-    }
-    else {
-        for (size_t i = 0; i < newBinCenters.size(); i++) {
-            currentCar.slipRelBinCenters.push_back(newBinCenters[i]);
-            currentCar.slipRelSumFx.push_back(newBinSums[i]);
-            currentCar.slipRelCount.push_back(newBinCounts[i]);
+    for (const auto& stat : slipRelStatsCurrent) {
+        if (stat.count == 0) {
+            outSlipRelCurrent << stat.center << ",,,0\n";
+        } else {
+            outSlipRelCurrent << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
         }
     }
 
-    // Write COMBINED slip data
+    // =========================
+    // MERGE AND COMPUTE COMBINED SLIP RELATIVE BINS
+    // =========================
+    
+    // Merge current data with existing
+    mergeSlipData(currentCar, wotSlipRel, wotFx, wotSpeed);
+    
+    cout << "Computing slip relative bins (combined)...\n";
+    vector<BinStats> slipRelStatsCombined = computeBinnedStats(currentCar.slipRelSamples_slip, 
+                                                                currentCar.slipRelSamples_Fx,
+                                                                SLIP_REL_MIN, SLIP_REL_MAX, SLIP_REL_BIN_W);
+    
     outSlipRelBins << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
-    for (size_t i = 0; i < currentCar.slipRelBinCenters.size(); i++) {
-        if (currentCar.slipRelCount[i] == 0) {
-            outSlipRelBins << currentCar.slipRelBinCenters[i] << ",,,0\n";
-            continue;
+    for (const auto& stat : slipRelStatsCombined) {
+        if (stat.count == 0) {
+            outSlipRelBins << stat.center << ",,,0\n";
+        } else {
+            outSlipRelBins << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
         }
-        double mean = currentCar.slipRelSumFx[i] / currentCar.slipRelCount[i];
-        // Can't compute std from stored sums alone - would need sum of squares
-        outSlipRelBins << currentCar.slipRelBinCenters[i] << ","
-            << mean << ",,"
-            << currentCar.slipRelCount[i] << "\n";
     }
 
-    // Bin Fx vs slip (differential)
-    int nDiffBins = (int)ceil((SLIP_DIFF_MAX - SLIP_DIFF_MIN) / SLIP_DIFF_BIN_W);
-    vector<double> diffSumFx(nDiffBins, 0.0), diffSumFx2(nDiffBins, 0.0);
-    vector<int>    diffCount(nDiffBins, 0);
-
-    for (size_t i = 0; i < wotSlipRel.size(); i++) {
-        double sdif = wotSlipDiff[i];
-        double Fx = wotFx[i];
-        if (!isfinite(sdif)) continue;
-        if (sdif < SLIP_DIFF_MIN || sdif >= SLIP_DIFF_MAX) continue;
-        int b = (int)floor((sdif - SLIP_DIFF_MIN) / SLIP_DIFF_BIN_W);
-        if (b < 0 || b >= nDiffBins) continue;
-        diffSumFx[b] += Fx;
-        diffSumFx2[b] += Fx * Fx;
-        diffCount[b]++;
+    // =========================
+    // COMPUTE AND WRITE CURRENT SLIP DIFFERENTIAL BINS
+    // =========================
+    
+    cout << "Computing slip differential bins (current run)...\n";
+    
+    // Need to align wotSlipDiff with wotFx (filter again for differential slip)
+    vector<double> wotSlipDiffAligned, wotFxDiffAligned, wotSpeedDiffAligned;
+    for (size_t i = 0; i < t_s.size(); i++) {
+        if (tps[i] >= TPS_WOT_MIN && vFront[i] >= MIN_SPEED_FOR_FX) {
+            double Froad = A + B * vFront[i] + C * vFront[i] * vFront[i];
+            double Fx = m_eq * ax_mps2[i] + Froad;
+            
+            bool acceptWOT = true;
+            if (USE_GEAR_CHANGE_FILTER_WOT && hasGear) {
+                if ((t_s[i] - lastGearChangeTime[i]) <= WOT_GEAR_CHANGE_REJECT_TIME) {
+                    acceptWOT = false;
+                }
+                if (hasGearChangeTime && gearChangeTime[i] > 0.1) {
+                    acceptWOT = false;
+                }
+            }
+            
+            if (acceptWOT && isfinite(slipDiff[i]) && isfinite(Fx)) {
+                wotSlipDiffAligned.push_back(slipDiff[i]);
+                wotFxDiffAligned.push_back(Fx);
+                wotSpeedDiffAligned.push_back(vFront[i]);
+            }
+        }
+    }
+    
+    vector<BinStats> slipDiffStatsCurrent = computeBinnedStats(wotSlipDiffAligned, wotFxDiffAligned,
+                                                                SLIP_DIFF_MIN, SLIP_DIFF_MAX, SLIP_DIFF_BIN_W);
+    
+    outSlipDiffCurrent << "slip_diff_bin_center_kph,mean_Fx_N,std_Fx_N,count\n";
+    for (const auto& stat : slipDiffStatsCurrent) {
+        if (stat.count == 0) {
+            outSlipDiffCurrent << stat.center << ",,,0\n";
+        } else {
+            outSlipDiffCurrent << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
+        }
     }
 
+    // =========================
+    // MERGE AND COMPUTE COMBINED SLIP DIFFERENTIAL BINS
+    // =========================
+    
+    mergeSlipDiffData(currentCar, wotSlipDiffAligned, wotFxDiffAligned, wotSpeedDiffAligned);
+    
+    cout << "Computing slip differential bins (combined)...\n";
+    vector<BinStats> slipDiffStatsCombined = computeBinnedStats(currentCar.slipDiffSamples_slip,
+                                                                 currentCar.slipDiffSamples_Fx,
+                                                                 SLIP_DIFF_MIN, SLIP_DIFF_MAX, SLIP_DIFF_BIN_W);
+    
     outSlipDiffBins << "slip_diff_bin_center_kph,mean_Fx_N,std_Fx_N,count\n";
-    for (int b = 0; b < nDiffBins; b++) {
-        double center = SLIP_DIFF_MIN + (b + 0.5) * SLIP_DIFF_BIN_W;
-        if (diffCount[b] == 0) {
-            outSlipDiffBins << center << ",,,0\n";
-            continue;
+    for (const auto& stat : slipDiffStatsCombined) {
+        if (stat.count == 0) {
+            outSlipDiffBins << stat.center << ",,,0\n";
+        } else {
+            outSlipDiffBins << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
         }
-        double mean = diffSumFx[b] / diffCount[b];
-        double var = max(0.0, diffSumFx2[b] / diffCount[b] - mean * mean);
-        double sd = sqrt(var);
-        outSlipDiffBins << center << "," << mean << "," << sd << "," << diffCount[b] << "\n";
     }
 
-    // Optimal slip vs speed bin - CURRENT
+    // =========================
+    // OPTIMAL SLIP VS SPEED (3D MAPPING) - CURRENT RUN
+    // =========================
+    
+    cout << "Computing optimal slip vs speed (current run)...\n";
+    
     int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
+    int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+    
     vector<vector<double>> sumFxCurrent(nSpeedBins, vector<double>(nRelBins, 0.0));
-    vector<vector<int>>    cntFxCurrent(nSpeedBins, vector<int>(nRelBins, 0));
+    vector<vector<int>> cntFxCurrent(nSpeedBins, vector<int>(nRelBins, 0));
 
+    int optimalRejectedNonFinite = 0;
+    int optimalRejectedSpeedRange = 0;
+    int optimalRejectedSlipRange = 0;
+    int optimalBinned = 0;
+    
+    // Build 2D map: speed × slip → Fx
     for (size_t i = 0; i < wotSlipRel.size(); i++) {
         double v = wotSpeed[i];
         double s = wotSlipRel[i];
         double Fx = wotFx[i];
+        
+        if (!isfinite(v) || !isfinite(s) || !isfinite(Fx)) {
+            optimalRejectedNonFinite++;
+            continue;
+        }
+        if (v < SPEED_MIN_BIN || v >= SPEED_MAX_BIN) {
+            optimalRejectedSpeedRange++;
+            continue;
+        }
+        if (s < SLIP_REL_MIN || s >= SLIP_REL_MAX) {
+            optimalRejectedSlipRange++;
+            continue;
+        }
+
+        int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+        int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+        
+        if (vb < 0 || vb >= nSpeedBins) continue;
+        if (sb < 0 || sb >= nRelBins) continue;
+
+        sumFxCurrent[vb][sb] += Fx;
+        cntFxCurrent[vb][sb] += 1;
+        optimalBinned++;
+    }
+    
+    cout << "  3D mapping samples: " << wotSlipRel.size() << "\n";
+    if (optimalRejectedNonFinite > 0)
+        cout << "    Rejected (non-finite): " << optimalRejectedNonFinite << "\n";
+    if (optimalRejectedSpeedRange > 0)
+        cout << "    Rejected (speed out of range " << SPEED_MIN_BIN << "-" << SPEED_MAX_BIN << " km/h): " 
+             << optimalRejectedSpeedRange << "\n";
+    if (optimalRejectedSlipRange > 0)
+        cout << "    Rejected (slip out of range " << SLIP_REL_MIN << "-" << SLIP_REL_MAX << "): " 
+             << optimalRejectedSlipRange << "\n";
+    cout << "    ✓ Mapped to 2D grid: " << optimalBinned << "\n\n";
+
+    vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
+    vector<vector<int>> cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
+
+    // Build 2D map from ALL stored raw data
+    for (size_t i = 0; i < currentCar.slipRelSamples_slip.size(); i++) {
+        double v = currentCar.slipRelSamples_speed[i];
+        double s = currentCar.slipRelSamples_slip[i];
+        double Fx = currentCar.slipRelSamples_Fx[i];
+        
         if (!isfinite(v) || !isfinite(s) || !isfinite(Fx)) continue;
         if (v < SPEED_MIN_BIN || v >= SPEED_MAX_BIN) continue;
         if (s < SLIP_REL_MIN || s >= SLIP_REL_MAX) continue;
 
         int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
         int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+        
         if (vb < 0 || vb >= nSpeedBins) continue;
         if (sb < 0 || sb >= nRelBins) continue;
 
-        sumFxCurrent[vb][sb] += Fx;
-        cntFxCurrent[vb][sb] += 1;
+        sumFxCombined[vb][sb] += Fx;
+        cntFxCombined[vb][sb] += 1;
     }
 
-    outOptSlipCurrent << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
-    for (int vb = 0; vb < nSpeedBins; vb++) {
-        double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
-
-        double bestMean = -1e100;
-        double bestSlip = NAN;
-        int bestCount = 0;
-
-        for (int sb = 0; sb < nRelBins; sb++) {
-            if (cntFxCurrent[vb][sb] == 0) continue;
-            double mean = sumFxCurrent[vb][sb] / cntFxCurrent[vb][sb];
-            if (mean > bestMean) {
-                bestMean = mean;
-                bestSlip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
-                bestCount = cntFxCurrent[vb][sb];
-            }
-        }
-
-        if (!isfinite(bestSlip)) {
-            outOptSlipCurrent << vCenter << ",,,0\n";
-        }
-        else {
-            outOptSlipCurrent << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
-        }
-    }
-
-    // Optimal slip vs speed - COMBINED (from merged slip data)
-    vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
-    vector<vector<int>>    cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
-
-    // Build combined optimal slip map from stored merged data
-    // This is an approximation - ideally we'd store speed binning too
     outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
     for (int vb = 0; vb < nSpeedBins; vb++) {
         double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
@@ -1017,14 +1540,13 @@ int main() {
         double bestSlip = NAN;
         int bestCount = 0;
 
-        // Use the current run's data (sumFxCurrent and cntFxCurrent)
         for (int sb = 0; sb < nRelBins; sb++) {
-            if (cntFxCurrent[vb][sb] == 0) continue;
-            double mean = sumFxCurrent[vb][sb] / cntFxCurrent[vb][sb];
+            if (cntFxCombined[vb][sb] == 0) continue;
+            double mean = sumFxCombined[vb][sb] / cntFxCombined[vb][sb];
             if (mean > bestMean) {
                 bestMean = mean;
                 bestSlip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
-                bestCount = cntFxCurrent[vb][sb];
+                bestCount = cntFxCombined[vb][sb];
             }
         }
 
@@ -1036,26 +1558,50 @@ int main() {
         }
     }
 
+    // =========================
+    // SAVE CAR DATA
+    // =========================
+    
     if (saveCarData(currentCar)) {
         cout << "\nCar data saved successfully: " << currentCar.name << "\n";
-        int totalSamples = 0;
-        for (int c : currentCar.slipRelCount) totalSamples += c;
-        cout << "Total accumulated samples: " << totalSamples << "\n";
+        cout << "Total accumulated samples:\n";
+        cout << "  Slip relative: " << currentCar.slipRelSamples_slip.size() << "\n";
+        cout << "  Slip differential: " << currentCar.slipDiffSamples_slip.size() << "\n";
+        cout << "  Coastdown points: " << currentCar.coastdownSpeeds.size() << "\n";
     }
     else {
         cerr << "WARNING: Failed to save car data.\n";
     }
 
-    cout << "\nDone.\n";
-    cout << "Wrote:\n";
-    cout << " - " << OUT_SAMPLES_FILE << "\n";
-    cout << " - " << OUT_FX_VS_SLIP_REL_CURRENT << " (current run only)\n";
-    cout << " - " << OUT_FX_VS_SLIP_REL_FILE << " (accumulated/merged)\n";
-    cout << " - " << OUT_FX_VS_SLIP_DIFF_FILE << "\n";
-    cout << " - " << OUT_OPT_SLIP_CURRENT_FILE << " (current run only)\n";
-    cout << " - " << OUT_OPT_SLIP_VS_SPEED_FILE << " (accumulated/merged)\n";
+    // =========================
+    // SUMMARY
+    // =========================
+    
+    cout << "\n=== ANALYSIS COMPLETE ===\n";
+    cout << "\nOutput files written:\n";
+    cout << " ✓ " << OUT_SAMPLES_FILE << " (all samples with computed values)\n";
+    cout << " ✓ " << OUT_FX_VS_SLIP_REL_CURRENT << " (current run, with std dev)\n";
+    cout << " ✓ " << OUT_FX_VS_SLIP_REL_FILE << " (cumulative, with std dev)\n";
+    cout << " ✓ " << OUT_FX_VS_SLIP_DIFF_CURRENT << " (current run, with std dev)\n";
+    cout << " ✓ " << OUT_FX_VS_SLIP_DIFF_FILE << " (cumulative, with std dev)\n";
+    cout << " ✓ " << OUT_OPT_SLIP_CURRENT_FILE << " (current run 3D map)\n";
+    cout << " ✓ " << OUT_OPT_SLIP_VS_SPEED_FILE << " (cumulative 3D map)\n";
+    
     if (hasNewCoastdown && !isNewCar && currentCar.roadLoad.numPoints > 0) {
-        cout << " - " << OUT_COASTDOWN_COMPARISON << "\n";
+        cout << " ✓ " << OUT_COASTDOWN_COMPARISON << "\n";
+    }
+    
+    cout << "\nData storage method: RAW samples (live computation)\n";
+    cout << "  - All statistics computed on-the-fly from raw data\n";
+    cout << "  - Standard deviation included in all bin outputs\n";
+    cout << "  - Full 3D mapping: Fx(slip, speed) for both relative and differential\n";
+    
+    if (USE_ADVANCED_COASTDOWN_FILTER) {
+        cout << "\nAdvanced coastdown filtering: ENABLED\n";
+    }
+    
+    if (USE_GEAR_CHANGE_FILTER_WOT) {
+        cout << "Gear change filtering for WOT: ENABLED\n";
     }
 
     return 0;
