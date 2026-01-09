@@ -17,16 +17,24 @@ namespace fs = std::filesystem;
 // USER CONSTANTS (EDIT THESE)
 // =========================
 
-// Input units
 #define SPEED_INPUT_IS_KPH 1          // 1 if wheel speed channels are in km/h, 0 if already m/s
 #define ACCEL_INPUT_IS_G   1          // 1 if accelerometer_racebox_x is in g, 0 if m/s^2
 
-// Vehicle parameters (set these!)
 #define VEHICLE_MASS_KG    280.0 // 210 car + 70 driver
 #define WHEELBASE_M        1.528
 #define CG_HEIGHT_M        0.33
 #define CG_TO_FRONT_M      0.9015       // distance from CG to front axle (Lf)
 #define CG_TO_REAR_M       (WHEELBASE_M - CG_TO_FRONT_M) // Lr
+
+// Aerodynamics (OPTIONAL - set USE_KNOWN_AERO = 1 to enable)
+#define USE_KNOWN_AERO     1          // 1 = use known aero formula, 0 = fit C from coastdown
+#define AERO_CLA           4.0        // Lift/drag coefficient (dimensionless)
+#define AERO_DIST          0.45       // Aerodynamic distribution to rear axle (0-1)
+#define AIR_DENSITY        1.225      // kg/m³ (sea level, 15°C)
+
+// Unit conversion
+#define MPS_TO_KPH 3.6
+#define KPH_TO_MPS (1.0 / 3.6)
 
 // Rotational inertia equivalence (simple)
 // m_eq = m * (1 + ROT_MASS_FRAC)
@@ -74,12 +82,12 @@ namespace fs = std::filesystem;
 #define SLIP_REL_MAX       10.00
 
 #define SLIP_DIFF_BIN_W    0.75       // (km/h) bin width for differential slip
-#define SLIP_DIFF_MIN      -10.0      // km/h 
+#define SLIP_DIFF_MIN      -0.5      // km/h 
 #define SLIP_DIFF_MAX      120.0      // km/h
 
 #define SPEED_BIN_W       2.5        // (km/h) speed bin width for optimal slip map
 #define SPEED_MIN_BIN      0.0
-#define SPEED_MAX_BIN      220.0      // km/h
+#define SPEED_MAX_BIN      150.0      // km/h
 
 // Output filenames (predefined)
 #define OUT_SAMPLES_FILE           "out_samples_with_fx_and_slip.csv"
@@ -96,10 +104,6 @@ namespace fs = std::filesystem;
 
 // Gravity
 #define G_MPS2 9.80665
-
-// Unit conversion
-#define MPS_TO_KPH 3.6
-#define KPH_TO_MPS (1.0 / 3.6)
 
 // =========================
 // Car Data Structure (REFACTORED - stores raw data points)
@@ -251,6 +255,28 @@ static inline double calcEffectiveRadius(double Fz_wheel) {
 }
 
 // =========================
+// Aerodynamic force helper
+// =========================
+
+static inline double calcAeroForce(double v_kph) {
+    if (!USE_KNOWN_AERO) return 0.0;
+    
+    double v_mps = v_kph * KPH_TO_MPS;
+    // F_aero = 0.5 * CLA * rho * v^2 * aero_dist
+    return 0.5 * AERO_CLA * AIR_DENSITY * v_mps * v_mps * AERO_DIST;
+}
+
+/*
+static inline double calcAeroForce(double v_kph) {
+    if (!USE_KNOWN_AERO) return 0.0;
+    
+    double v_mps = v_kph * KPH_TO_MPS;
+    // F_aero = 0.5 * CLA * rho * v^2 * aero_dist
+    return 0.5 * AERO_CLA * AIR_DENSITY * v_mps * v_mps * AERO_DIST;
+}
+*/
+
+// =========================
 // CSV parsing helpers
 // =========================
 
@@ -382,6 +408,56 @@ static bool fitRoadLoadABC(const vector<double>& v_kph, const vector<double>& F,
     A0 = xx[0];
     B0 = xx[1];
     C0 = xx[2];
+    return true;
+}
+
+// =========================
+// Simple 2x2 solver (for rolling resistance only fit)
+// =========================
+
+static bool solve2x2(double A[2][2], double b[2], double x[2]) {
+    double det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+    if (fabs(det) < 1e-12) return false;
+    
+    x[0] = (b[0] * A[1][1] - b[1] * A[0][1]) / det;
+    x[1] = (A[0][0] * b[1] - A[1][0] * b[0]) / det;
+    return true;
+}
+
+static bool fitRoadLoadAB(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0) {
+    if (v_kph.size() < 6) return false;
+    
+    // Subtract known aero force from measured force
+    // F_rolling = F_total - F_aero
+    // Fit: F_rolling = A + B*v
+    
+    double S0 = 0, S1 = 0, S2 = 0;
+    double T0 = 0, T1 = 0;
+    
+    for (size_t i = 0; i < v_kph.size(); i++) {
+        double x = v_kph[i];
+        double F_aero = calcAeroForce(x);
+        double F_rolling = F[i] - F_aero;
+        
+        S0 += 1.0;
+        S1 += x;
+        S2 += x * x;
+        
+        T0 += F_rolling;
+        T1 += x * F_rolling;
+    }
+    
+    double M[2][2] = {
+        {S0, S1},
+        {S1, S2}
+    };
+    double bb[2] = {T0, T1};
+    double xx[2];
+    
+    if (!solve2x2(M, bb, xx)) return false;
+    
+    A0 = xx[0];
+    B0 = xx[1];
     return true;
 }
 
@@ -557,11 +633,25 @@ void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff
         << combinedCoeff.A << "," << combinedCoeff.B << "," << combinedCoeff.C << ","
         << combinedCoeff.numPoints << "," << combinedCoeff.timestamp << "\n";
 
+    if (USE_KNOWN_AERO) {
+        file << "\nNote: Using known aerodynamics - C coefficient is zero, aero force calculated separately\n";
+        file << "F_aero = 0.5 * " << AERO_CLA << " * " << AIR_DENSITY << " * v^2 * " << AERO_DIST << "\n";
+    }
+
     file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N\n";
     for (double v = 0; v <= 120; v += 5) {
         double f_old = oldCoeff.A + oldCoeff.B * v + oldCoeff.C * v * v;
         double f_new = newCoeff.A + newCoeff.B * v + newCoeff.C * v * v;
         double f_combined = combinedCoeff.A + combinedCoeff.B * v + combinedCoeff.C * v * v;
+        
+        // Add aero force if using known aero model
+        if (USE_KNOWN_AERO) {
+            double f_aero = calcAeroForce(v);
+            f_new += f_aero;
+            f_combined += f_aero;
+            // Note: old fit might be empirical (with C≠0), so we leave it as-is for comparison
+        }
+        
         file << v << "," << f_old << "," << f_new << "," << f_combined << ","
             << (f_new - f_old) << "," << (f_combined - f_old) << "\n";
     }
@@ -588,6 +678,397 @@ void mergeSlipDiffData(CarData& existingCar,
                                           newFx.begin(), newFx.end());
     existingCar.slipDiffSamples_speed.insert(existingCar.slipDiffSamples_speed.end(),
                                              newSpeed.begin(), newSpeed.end());
+}
+
+// =========================
+// ASCII Plot Helper
+// =========================
+
+void plotFxVsSlipAtSpeed(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                         int nSpeedBins, int nRelBins, double targetSpeed) {
+    // Find closest speed bin
+    int targetSpeedBin = (int)round((targetSpeed - SPEED_MIN_BIN) / SPEED_BIN_W);
+    
+    if (targetSpeedBin < 0 || targetSpeedBin >= nSpeedBins) {
+        cout << "Error: Speed " << targetSpeed << " km/h is out of range (" 
+             << SPEED_MIN_BIN << "-" << SPEED_MAX_BIN << " km/h)\n";
+        return;
+    }
+    
+    double actualSpeed = SPEED_MIN_BIN + (targetSpeedBin + 0.5) * SPEED_BIN_W;
+    
+    // Collect data for this speed bin
+    vector<double> slipValues;
+    vector<double> fxValues;
+    
+    for (int sb = 0; sb < nRelBins; sb++) {
+        if (cntFx[targetSpeedBin][sb] > 0) {
+            double slip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
+            double fx = sumFx[targetSpeedBin][sb] / cntFx[targetSpeedBin][sb];
+            slipValues.push_back(slip);
+            fxValues.push_back(fx);
+        }
+    }
+    
+    if (slipValues.empty()) {
+        cout << "No data available for speed ~" << actualSpeed << " km/h\n";
+        return;
+    }
+    
+    // Find Fx range
+    double minFx = *min_element(fxValues.begin(), fxValues.end());
+    double maxFx = *max_element(fxValues.begin(), fxValues.end());
+    double fxRange = maxFx - minFx;
+    
+    if (fxRange < 1.0) fxRange = 1.0; // Prevent division by zero
+    
+    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+    cout << "║  Fx vs Slip Ratio at Speed ≈ " << fixed << setprecision(1) << actualSpeed << " km/h" 
+         << string(28 - to_string((int)actualSpeed).length(), ' ') << "║\n";
+    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+    
+    // ASCII plot (30 rows)
+    const int plotHeight = 25;
+    const int plotWidth = 60;
+    
+    for (int row = 0; row < plotHeight; row++) {
+        double fx = maxFx - (row * fxRange / (plotHeight - 1));
+        
+        cout << "║ " << setw(6) << (int)fx << " N │";
+        
+        for (int col = 0; col < plotWidth; col++) {
+            bool hasPoint = false;
+            
+            for (size_t i = 0; i < slipValues.size(); i++) {
+                double slip = slipValues[i];
+                double pointFx = fxValues[i];
+                
+                // Map slip to column
+                double slipMin = *min_element(slipValues.begin(), slipValues.end());
+                double slipMax = *max_element(slipValues.begin(), slipValues.end());
+                double slipRange = slipMax - slipMin;
+                if (slipRange < 0.01) slipRange = 0.01;
+                
+                int pointCol = (int)((slip - slipMin) / slipRange * (plotWidth - 1));
+                
+                if (pointCol == col && fabs(pointFx - fx) < fxRange / plotHeight) {
+                    hasPoint = true;
+                    break;
+                }
+            }
+            
+            cout << (hasPoint ? "●" : " ");
+        }
+        
+        cout << "│║\n";
+    }
+    
+    cout << "║        └";
+    for (int i = 0; i < plotWidth; i++) cout << "─";
+    cout << "┘║\n";
+    
+    cout << "║          ";
+    double slipMin = *min_element(slipValues.begin(), slipValues.end());
+    double slipMax = *max_element(slipValues.begin(), slipValues.end());
+    cout << fixed << setprecision(2) << slipMin << string(plotWidth - 15, ' ') 
+         << slipMax << " (slip ratio)  ║\n";
+    
+    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+    cout << "║  Data points: " << slipValues.size() << string(52 - to_string(slipValues.size()).length(), ' ') << "║\n";
+    
+    // Find peak Fx
+    auto maxIt = max_element(fxValues.begin(), fxValues.end());
+    size_t maxIdx = distance(fxValues.begin(), maxIt);
+    cout << "║  Peak Fx: " << (int)*maxIt << " N at slip ratio " << setprecision(3) 
+         << slipValues[maxIdx] << string(24 - to_string((int)*maxIt).length(), ' ') << "║\n";
+    
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    
+    // Write detailed CSV for this speed
+    string filename = "plot_fx_vs_slip_" + to_string((int)actualSpeed) + "kph.csv";
+    ofstream outPlot(filename);
+    if (outPlot.is_open()) {
+        outPlot << "slip_ratio,Fx_N,sample_count,speed_kph\n";
+        for (size_t i = 0; i < slipValues.size(); i++) {
+            int sb = (int)floor((slipValues[i] - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+            outPlot << slipValues[i] << "," << fxValues[i] << "," 
+                    << cntFx[targetSpeedBin][sb] << "," << actualSpeed << "\n";
+        }
+        outPlot.close();
+        cout << "\nDetailed data saved to: " << filename << "\n";
+    }
+}
+
+// =========================
+// Python Plot Script Generator
+// =========================
+
+void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                              int nSpeedBins, int nRelBins, double targetSpeed, const string& carName) {
+    // Find closest speed bin
+    int targetSpeedBin = (int)round((targetSpeed - SPEED_MIN_BIN) / SPEED_BIN_W);
+    
+    if (targetSpeedBin < 0 || targetSpeedBin >= nSpeedBins) {
+        cout << "Error: Speed " << targetSpeed << " km/h is out of range (" 
+             << SPEED_MIN_BIN << "-" << SPEED_MAX_BIN << " km/h)\n";
+        return;
+    }
+    
+    double actualSpeed = SPEED_MIN_BIN + (targetSpeedBin + 0.5) * SPEED_BIN_W;
+    
+    // Collect data for this speed bin
+    vector<double> slipValues;
+    vector<double> fxValues;
+    vector<int> counts;
+    
+    for (int sb = 0; sb < nRelBins; sb++) {
+        if (cntFx[targetSpeedBin][sb] > 0) {
+            double slip = SLIP_REL_MIN + (sb + 0.5) * SLIP_REL_BIN_W;
+            double fx = sumFx[targetSpeedBin][sb] / cntFx[targetSpeedBin][sb];
+            slipValues.push_back(slip);
+            fxValues.push_back(fx);
+            counts.push_back(cntFx[targetSpeedBin][sb]);
+        }
+    }
+    
+    if (slipValues.empty()) {
+        cout << "No data available for speed ~" << actualSpeed << " km/h\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_fx_vs_slip_" + to_string((int)actualSpeed) + "kph.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "# Data\n";
+    pyScript << "slip_ratio = [";
+    for (size_t i = 0; i < slipValues.size(); i++) {
+        pyScript << slipValues[i];
+        if (i < slipValues.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fx_N = [";
+    for (size_t i = 0; i < fxValues.size(); i++) {
+        pyScript << fxValues[i];
+        if (i < fxValues.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "sample_count = [";
+    for (size_t i = 0; i < counts.size(); i++) {
+        pyScript << counts[i];
+        if (i < counts.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Find peak
+    auto maxIt = max_element(fxValues.begin(), fxValues.end());
+    size_t maxIdx = distance(fxValues.begin(), maxIt);
+    
+    pyScript << "# Create figure with two subplots\n";
+    pyScript << "fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))\n\n";
+    
+    pyScript << "# Main plot: Fx vs Slip Ratio\n";
+    pyScript << "ax1.plot(slip_ratio, fx_N, 'b-', linewidth=2, marker='o', markersize=6, label='Longitudinal Force')\n";
+    pyScript << "ax1.axvline(x=" << slipValues[maxIdx] << ", color='r', linestyle='--', alpha=0.7, label='Peak Fx')\n";
+    pyScript << "ax1.axhline(y=" << *maxIt << ", color='r', linestyle='--', alpha=0.7)\n";
+    pyScript << "ax1.grid(True, alpha=0.3)\n";
+    pyScript << "ax1.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_title('Fx vs Slip Ratio at " << fixed << setprecision(1) << actualSpeed 
+             << " km/h - " << carName << "', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax1.legend(fontsize=10)\n";
+    pyScript << "ax1.text(0.02, 0.98, f'Peak: {" << *maxIt << ":.0f} N @ slip ratio {" 
+             << slipValues[maxIdx] << ":.3f}', transform=ax1.transAxes, fontsize=10, verticalalignment='top', "
+             << "bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))\n\n";
+    
+    pyScript << "# Secondary plot: Sample count per bin\n";
+    pyScript << "ax2.bar(slip_ratio, sample_count, width=" << SLIP_REL_BIN_W * 0.8 
+             << ", color='steelblue', alpha=0.7, edgecolor='black')\n";
+    pyScript << "ax2.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_ylabel('Sample Count', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_title('Data Point Distribution', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.grid(True, alpha=0.3, axis='y')\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    
+    // Save to file
+    string imageName = "plot_3d_surface_fx_speed_slip.png";
+    pyScript << "plt.savefig('" << imageName << "', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: " << imageName << "')\n\n";
+    
+    pyScript << "# Display the plot\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "✓ Plot will be saved as: " << imageName << "\n\n";
+    
+    // Try to execute Python script
+    cout << "Attempting to generate plot...\n";
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script (Python may not be in PATH).\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Surface Plot (Fx vs Speed vs Slip)
+// =========================
+
+void generate3DSurfacePlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                           int nSpeedBins, int nRelBins, const string& carName) {
+    string scriptName = "plot_3d_surface_fx_speed_slip.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create 3D Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "# Generate data grid\n";
+    pyScript << "speed_bins = np.linspace(" << SPEED_MIN_BIN << ", " << SPEED_MAX_BIN << ", " << nSpeedBins << ")\n";
+    pyScript << "slip_bins = np.linspace(" << SLIP_REL_MIN << ", " << SLIP_REL_MAX << ", " << nRelBins << ")\n";
+    pyScript << "Speed, Slip = np.meshgrid(speed_bins, slip_bins)\n\n";
+    
+    pyScript << "# Fx data (transposed for meshgrid)\n";
+    pyScript << "Fx = np.array([\n";
+    for (int sb = 0; sb < nRelBins; sb++) {
+        pyScript << "    [";
+        for (int vb = 0; vb < nSpeedBins; vb++) {
+            if (cntFx[vb][sb] > 0) {
+                double fx = sumFx[vb][sb] / cntFx[vb][sb];
+                pyScript << fx;
+            } else {
+                pyScript << "np.nan";
+            }
+            if (vb < nSpeedBins - 1) pyScript << ", ";
+        }
+        pyScript << "]";
+        if (sb < nRelBins - 1) pyScript << ",\n";
+        else pyScript << "\n";
+    }
+    pyScript << "])\n\n";
+    
+    pyScript << "# Create 3D surface plot\n";
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "# Plot surface (mask NaN values)\n";
+    pyScript << "surf = ax.plot_surface(Speed, Slip, Fx, cmap='viridis', alpha=0.8, "
+             << "edgecolor='none', antialiased=True)\n\n";
+    
+    pyScript << "# Add contour projection on bottom\n";
+    pyScript << "ax.contourf(Speed, Slip, Fx, zdir='z', offset=np.nanmin(Fx)-100, cmap='viridis', alpha=0.5)\n\n";
+    
+    pyScript << "# Labels and title\n";
+    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title('3D Surface: Fx vs Speed vs Slip Ratio - " << carName 
+             << "', fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "# Color bar\n";
+    pyScript << "fig.colorbar(surf, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    
+    pyScript << "# Adjust viewing angle\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_surface_fx_speed_slip.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('3D surface plot saved as: plot_3d_surface_fx_speed_slip.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ 3D surface plot script generated: " << scriptName << "\n";
+    cout << "Generating 3D plot...\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Interactive Plot Menu (Updated)
+// =========================
+
+void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                         int nSpeedBins, int nRelBins, const string& carName) {
+    while (true) {
+        cout << "\n╔════════════════════════════════════════════════════════════╗\n";
+        cout << "║          Interactive Fx vs Slip Plotter                   ║\n";
+        cout << "╠════════════════════════════════════════════════════════════╣\n";
+        cout << "║  Options:                                                  ║\n";
+        cout << "║  1. Plot Fx vs Slip at specific speed                     ║\n";
+        cout << "║  2. Generate 3D surface plot (Fx vs Speed vs Slip)        ║\n";
+        cout << "║  0. Exit plotter                                           ║\n";
+        cout << "╚════════════════════════════════════════════════════════════╝\n";
+        cout << "Choice: ";
+        
+        int menuChoice;
+        cin >> menuChoice;
+        
+        if (cin.fail()) {
+            cin.clear();
+            cin.ignore(10000, '\n');
+            cout << "Invalid input. Please enter a number.\n";
+            continue;
+        }
+        
+        if (menuChoice == 0) {
+            cout << "Exiting plotter.\n";
+            break;
+        }
+        
+        if (menuChoice == 1) {
+            cout << "\nEnter speed in km/h (valid range: " << SPEED_MIN_BIN << " - " << SPEED_MAX_BIN << " km/h): ";
+            double querySpeed;
+            cin >> querySpeed;
+            
+            if (cin.fail()) {
+                cin.clear();
+                cin.ignore(10000, '\n');
+                cout << "Invalid input.\n";
+                continue;
+            }
+            
+            generatePythonPlotScript(sumFx, cntFx, nSpeedBins, nRelBins, querySpeed, carName);
+        }
+        else if (menuChoice == 2) {
+            generate3DSurfacePlot(sumFx, cntFx, nSpeedBins, nRelBins, carName);
+        }
+        else {
+            cout << "Invalid choice.\n";
+        }
+        
+        cout << "\nPress Enter to continue...";
+        cin.ignore(10000, '\n');
+        cin.get();
+    }
 }
 
 // =========================
@@ -1121,14 +1602,32 @@ int main() {
     if (hasNewCoastdown) {
         cout << "\nNew coastdown data found (" << coastV.size() << " points)\n";
 
-        bool newFitOK = fitRoadLoadABC(coastV, coastF, newCoeff.A, newCoeff.B, newCoeff.C);
+        bool newFitOK;
+        if (USE_KNOWN_AERO) {
+            // Fit only rolling resistance (A, B), aero is known
+            newFitOK = fitRoadLoadAB(coastV, coastF, newCoeff.A, newCoeff.B);
+            newCoeff.C = 0.0; // C is handled by aero formula
+            cout << "Using known aerodynamics: F_aero = 0.5 * " << AERO_CLA << " * " << AIR_DENSITY 
+                 << " * v^2 * " << AERO_DIST << "\n";
+        } else {
+            // Fit full empirical model (A, B, C)
+            newFitOK = fitRoadLoadABC(coastV, coastF, newCoeff.A, newCoeff.B, newCoeff.C);
+        }
+        
         newCoeff.numPoints = coastV.size();
         newCoeff.timestamp = getCurrentTimestamp();
 
         if (newFitOK) {
-            cout << "New fit: F = " << newCoeff.A << " + " << newCoeff.B << "*v + " << newCoeff.C << "*v^2\n";
+            if (USE_KNOWN_AERO) {
+                cout << "Rolling resistance fit: F_roll = " << newCoeff.A << " + " << newCoeff.B << "*v\n";
+                cout << "Total road load: F = " << newCoeff.A << " + " << newCoeff.B 
+                     << "*v + F_aero(v)\n";
+            } else {
+                cout << "Empirical fit: F = " << newCoeff.A << " + " << newCoeff.B 
+                     << "*v + " << newCoeff.C << "*v^2\n";
+            }
         }
-
+        
         if (!isNewCar && currentCar.roadLoad.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
             cout << "Old fit: F = " << currentCar.roadLoad.A << " + " << currentCar.roadLoad.B
                 << "*v + " << currentCar.roadLoad.C << "*v^2\n";
@@ -1140,14 +1639,30 @@ int main() {
                 combinedV.insert(combinedV.end(), coastV.begin(), coastV.end());
                 combinedF.insert(combinedF.end(), coastF.begin(), coastF.end());
 
-                bool combinedFitOK = fitRoadLoadABC(combinedV, combinedF, combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
+                // FIXED: Use appropriate fit function based on aero mode
+                bool combinedFitOK;
+                if (USE_KNOWN_AERO) {
+                    // Fit only rolling resistance for combined data (consistent with new fit)
+                    combinedFitOK = fitRoadLoadAB(combinedV, combinedF, combinedCoeff.A, combinedCoeff.B);
+                    combinedCoeff.C = 0.0;  // Aerodynamics handled by calcAeroForce()
+                } else {
+                    // Fit full empirical model (A + B*v + C*v^2)
+                    combinedFitOK = fitRoadLoadABC(combinedV, combinedF, combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
+                }
                 combinedCoeff.numPoints = combinedV.size();
                 combinedCoeff.timestamp = getCurrentTimestamp();
 
                 if (combinedFitOK) {
-                    cout << "Combined fit (" << combinedV.size() << " points): F = "
-                        << combinedCoeff.A << " + " << combinedCoeff.B << "*v + "
-                        << combinedCoeff.C << "*v^2\n";
+                    if (USE_KNOWN_AERO) {
+                        cout << "Combined rolling resistance fit (" << combinedV.size() << " points): F_roll = "
+                            << combinedCoeff.A << " + " << combinedCoeff.B << "*v\n";
+                        cout << "Total road load: F = " << combinedCoeff.A << " + " << combinedCoeff.B 
+                             << "*v + F_aero(v)\n";
+                    } else {
+                        cout << "Combined fit (" << combinedV.size() << " points): F = "
+                            << combinedCoeff.A << " + " << combinedCoeff.B << "*v + "
+                            << combinedCoeff.C << "*v^2\n";
+                    }
                 }
 
                 writeCoastdownComparison(currentCar.roadLoad, newCoeff, combinedCoeff);
@@ -1180,18 +1695,7 @@ int main() {
                 }
             }
         }
-        else {
-            if (newFitOK) {
-                A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
-                currentCar.roadLoad = newCoeff;
-                currentCar.coastdownSpeeds = coastV;
-                currentCar.coastdownForces = coastF;
-                cout << "Using new coastdown fit.\n";
-            }
-            else {
-                cout << "WARNING: Could not fit new coastdown data.\n";
-            }
-        }
+
     }
     else {
         if (isNewCar || currentCar.roadLoad.numPoints == 0) {
@@ -1242,9 +1746,16 @@ int main() {
         double v = vFront[i];
         double ax = ax_mps2[i];
 
-        double Froad = A + B * v + C * v * v;
+        double Froad;
+        if (USE_KNOWN_AERO) {
+            double F_aero = calcAeroForce(v);
+            Froad = A + B * v + F_aero;
+        } else {
+            Froad = A + B * v + C * v * v;
+        }
+        
         double Fx = m_eq * ax + Froad;
-
+        
         outSamples
             << t_s[i] << ","
             << tps[i] << ","
@@ -1262,7 +1773,7 @@ int main() {
 
         // WOT filtering with optional gear change rejection
         if (tps[i] < TPS_WOT_MIN) {
-            continue; // Not WOT - don't count
+            continue;
         }
         
         wotCandidates++;
@@ -1557,51 +2068,41 @@ int main() {
             outOptSlipSpeed << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
         }
     }
+    
+    // Close output files before interactive menu
+    outSamples.close();
+    outSlipRelBins.close();
+    outSlipRelCurrent.close();
+    outSlipDiffBins.close();
+    outSlipDiffCurrent.close();
+    outOptSlipSpeed.close();
+    outOptSlipCurrent.close();
+
+    // =========================
+    // INTERACTIVE PLOT MENU
+    // =========================
+    
+    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+    cout << "║  All analysis complete! Would you like to plot Fx vs Slip Ratio?  ║\n";
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "Enter interactive plotter? (y/n): ";
+    
+    char plotChoice;
+    cin >> plotChoice;
+    cin.ignore();
+    
+    if (plotChoice == 'y' || plotChoice == 'Y') {
+        interactivePlotMenu(sumFxCombined, cntFxCombined, nSpeedBins, nRelBins, currentCar.name);
+    }
 
     // =========================
     // SAVE CAR DATA
     // =========================
     
     if (saveCarData(currentCar)) {
-        cout << "\nCar data saved successfully: " << currentCar.name << "\n";
-        cout << "Total accumulated samples:\n";
-        cout << "  Slip relative: " << currentCar.slipRelSamples_slip.size() << "\n";
-        cout << "  Slip differential: " << currentCar.slipDiffSamples_slip.size() << "\n";
-        cout << "  Coastdown points: " << currentCar.coastdownSpeeds.size() << "\n";
-    }
-    else {
-        cerr << "WARNING: Failed to save car data.\n";
-    }
-
-    // =========================
-    // SUMMARY
-    // =========================
-    
-    cout << "\n=== ANALYSIS COMPLETE ===\n";
-    cout << "\nOutput files written:\n";
-    cout << " ✓ " << OUT_SAMPLES_FILE << " (all samples with computed values)\n";
-    cout << " ✓ " << OUT_FX_VS_SLIP_REL_CURRENT << " (current run, with std dev)\n";
-    cout << " ✓ " << OUT_FX_VS_SLIP_REL_FILE << " (cumulative, with std dev)\n";
-    cout << " ✓ " << OUT_FX_VS_SLIP_DIFF_CURRENT << " (current run, with std dev)\n";
-    cout << " ✓ " << OUT_FX_VS_SLIP_DIFF_FILE << " (cumulative, with std dev)\n";
-    cout << " ✓ " << OUT_OPT_SLIP_CURRENT_FILE << " (current run 3D map)\n";
-    cout << " ✓ " << OUT_OPT_SLIP_VS_SPEED_FILE << " (cumulative 3D map)\n";
-    
-    if (hasNewCoastdown && !isNewCar && currentCar.roadLoad.numPoints > 0) {
-        cout << " ✓ " << OUT_COASTDOWN_COMPARISON << "\n";
-    }
-    
-    cout << "\nData storage method: RAW samples (live computation)\n";
-    cout << "  - All statistics computed on-the-fly from raw data\n";
-    cout << "  - Standard deviation included in all bin outputs\n";
-    cout << "  - Full 3D mapping: Fx(slip, speed) for both relative and differential\n";
-    
-    if (USE_ADVANCED_COASTDOWN_FILTER) {
-        cout << "\nAdvanced coastdown filtering: ENABLED\n";
-    }
-    
-    if (USE_GEAR_CHANGE_FILTER_WOT) {
-        cout << "Gear change filtering for WOT: ENABLED\n";
+        cout << "Car data saved successfully.\n";
+    } else {
+        cout << "Failed to save car data.\n";
     }
 
     return 0;
