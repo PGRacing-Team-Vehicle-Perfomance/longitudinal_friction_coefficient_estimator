@@ -103,8 +103,9 @@ namespace fs = std::filesystem;
 #define OUT_OPT_SLIP_CURRENT_FILE  "out_optimal_slip_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
 
-// Car database directory
+// Directories
 #define CAR_DATA_DIR       "car_data"
+#define INPUT_FILES_DIR    "input_files"
 
 // Gravity
 #define G_MPS2 9.80665
@@ -518,6 +519,29 @@ vector<string> listSavedCars() {
     }
 
     return cars;
+}
+
+vector<string> listInputFiles() {
+    vector<string> files;
+
+    try {
+        if (!fs::exists(INPUT_FILES_DIR) || !fs::is_directory(INPUT_FILES_DIR)) {
+            fs::create_directory(INPUT_FILES_DIR);
+            return files;
+        }
+
+        for (const auto& entry : fs::directory_iterator(INPUT_FILES_DIR)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".csv") {
+                files.push_back(entry.path().filename().string());
+            }
+        }
+
+        sort(files.begin(), files.end());
+    }
+    catch (...) {
+    }
+
+    return files;
 }
 
 bool loadCarData(const string& carName, CarData& car) {
@@ -1191,37 +1215,39 @@ int main() {
     }
 
     // =========================
-    // INPUT FILE IMPORT
+    // INPUT FILE SELECTION
     // =========================
 
-    // ifstream in("telemetry10_1537.csv");
-    // ifstream in("telemetry_FSCzech.csv");
-    // ifstream in("telemetry_FSAA.csv"); // rows error
-    // ifstream in("telemetry_FSAA.csv"); // rows error
-    // ifstream in("telemetry25_1736.csv");
-    // ifstream in("telemetry_04-10.csv");
-    // ifstream in("telemetry_08-13.csv"); // rows error
-    // ifstream in("telemetr_02-08.csv"); // columns error
-    // ifstream in("another_run_export.csv");
+    vector<string> inputFiles = listInputFiles();
 
-    // new input files:
-	// ifstream in("g25_1605.csv");
-	// ifstream in("g25_1739.csv");
-	// ifstream in("g25_1757.csv");
-	// ifstream in("g19_1537.csv");
-	// ifstream in("g19_1549.csv");
-	// ifstream in("g19_1709.csv");
-	// ifstream in("g19_1715.csv");
-	// ifstream in("g19_1721.csv");
-	// ifstream in("g19_1754.csv");
-	// ifstream in("g19_1802.csv");
-	// ifstream in("g19_1807.csv");
-	// ifstream in("g19_1812.csv");
-	ifstream in("g19_1820.csv");
+    if (inputFiles.empty()) {
+        cerr << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
+        cerr << "Please add CSV files to the '" << INPUT_FILES_DIR << "' directory.\n";
+        return 1;
+    }
 
-    
+    cout << "\nAvailable input files:\n";
+    for (size_t i = 0; i < inputFiles.size(); i++) {
+        cout << (i + 1) << " - " << inputFiles[i] << "\n";
+    }
+    cout << "\nSelect input file: ";
+
+    int fileChoice;
+    cin >> fileChoice;
+    cin.ignore();
+
+    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+    cout << "Opening: " << selectedFile << "\n\n";
+
+    ifstream in(selectedFile);
+
     if (!in.is_open()) {
-        cerr << "Failed to open input CSV. Check filename/path.\n";
+        cerr << "Failed to open input CSV: " << selectedFile << "\n";
         return 1;
     }
 
@@ -2017,14 +2043,14 @@ for (const auto& stat : slipRelStatsCurrent) {
 // MERGE AND COMPUTE COMBINED SLIP RELATIVE BINS
 // =========================
     
-// Merge current data with existing
+// Combine current data with existing
 mergeSlipData(currentCar, wotSlipRel, wotFx, wotSpeed);
     
 cout << "Computing slip relative bins (combined)...\n";
 vector<BinStats> slipRelStatsCombined = computeBinnedStats(currentCar.slipRelSamples_slip, 
                                                             currentCar.slipRelSamples_Fx,
                                                             SLIP_REL_MIN, SLIP_REL_MAX, SLIP_REL_BIN_W);
-    
+   
 outSlipRelBins << "slip_rel_bin_center,mean_Fx_N,std_Fx_N,count\n";
 for (const auto& stat : slipRelStatsCombined) {
     if (stat.count == 0) {
