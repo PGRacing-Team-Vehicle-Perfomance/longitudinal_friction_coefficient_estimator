@@ -1207,13 +1207,17 @@ int main() {
     // new input files:
 	// ifstream in("g25_1605.csv");
 	// ifstream in("g25_1739.csv");
-	ifstream in("g25_1757.csv");
-	// ifstream in("19_1537.csv");
-	// ifstream in("19_1549.csv");
-	// ifstream in("19_1709.csv");
-	// ifstream in("19_1715.csv");
-	// ifstream in("19_1721.csv");
-	// ifstream in("19_1754.csv");
+	// ifstream in("g25_1757.csv");
+	// ifstream in("g19_1537.csv");
+	// ifstream in("g19_1549.csv");
+	// ifstream in("g19_1709.csv");
+	// ifstream in("g19_1715.csv");
+	// ifstream in("g19_1721.csv");
+	// ifstream in("g19_1754.csv");
+	// ifstream in("g19_1802.csv");
+	// ifstream in("g19_1807.csv");
+	// ifstream in("g19_1812.csv");
+	ifstream in("g19_1820.csv");
 
     
     if (!in.is_open()) {
@@ -1252,101 +1256,132 @@ int main() {
     int cRL = findColByKey(header, { "rear_left_speed" });
     int cRR = findColByKey(header, { "rear_right_speed" });
     int cTPS = findColByKey(header, { "tps", "throttle" });
+
+// Fallback: GPS speed if wheel speeds not available
+int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed", "speed" });
+
+// Optional columns for advanced filtering
+int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
+int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
+int cGearChangeTime = findColByKey(header, { "gear_change_time" });
+
+bool hasGear = (cGear >= 0);
+bool hasRPM = (cRPM >= 0);
+bool hasGearChangeTime = (cGearChangeTime >= 0);
+
+// Check data source availability
+bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
+bool hasGPSSpeed = (cGPSSpeed >= 0);
+
+if (!hasWheelSpeeds && !hasGPSSpeed) {
+    cerr << "Error: No speed data found!\n";
+    cerr << "Need either:\n";
+    cerr << "  - All wheel speeds (front_left_speed, front_right_speed, rear_left_speed, rear_right_speed)\n";
+    cerr << "  - OR GPS speed (speed_gps)\n";
+    return 1;
+}
+
+// Check other required columns
+vector<int> requiredCols = {cTime, cAx, cTPS};
+bool missingRequired = false;
+for (int col : requiredCols) {
+    if (col < 0) {
+        missingRequired = true;
+        break;
+    }
+}
+
+if (missingRequired) {
+    cerr << "Could not find required columns.\n";
+    cerr << "Need: Time, accelerometer_racebox_x (or accel_x/ax), tps (or throttle)\n";
+    return 1;
+}
+
+// Display data source info
+if (hasWheelSpeeds) {
+    cout << "✓ Using individual wheel speed sensors\n";
+    cout << "  - Slip ratio calculation: ENABLED\n";
+} else {
+    cout << "⚠ Using GPS speed (wheel speed sensors not found)\n";
+    cout << "  - Slip ratio calculation: DISABLED (requires individual wheel speeds)\n";
+}
+
+// Info about optional columns
+if (USE_ADVANCED_COASTDOWN_FILTER) {
+    if (hasGear) cout << "✓ Gear data detected - advanced coastdown filtering enabled\n";
+    else cout << "⚠ Gear data not found - using basic coastdown filtering\n";
     
-    // Optional columns for advanced filtering
-    int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
-    int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
-    int cGearChangeTime = findColByKey(header, { "gear_change_time" });
+    if (hasRPM) cout << "✓ RPM data detected - will be used in coastdown scoring\n";
+    else cout << "⚠ RPM data not found - coastdown scoring will not include RPM\n";
+}
+
+if (USE_GEAR_CHANGE_FILTER_WOT) {
+    if (hasGear) cout << "✓ Gear change filtering for WOT enabled\n";
+    else cout << "⚠ Gear data not found - gear change filtering disabled\n";
+}
+
+cout << "\nReading CSV data...\n";
+
+vector<double> t_s, ax_mps2, wfl_rads, wfr_rads, wrl_rads, wrr_rads, gps_speed_kph, tps;
+vector<int> gear;
+vector<double> rpm;
+vector<double> gearChangeTime;
+
+t_s.reserve(10000);
+
+double t0_ms = 0.0;
+bool haveT0 = false;
+
+int rowCount = 0;
+int skippedIncompleteRows = 0;
+int rejectedEmptyLine = 0;
+int rejectedTimeConversion = 0;
+int rejectedAxConversion = 0;
+int rejectedFLConversion = 0;
+int rejectedFRConversion = 0;
+int rejectedRLConversion = 0;
+int rejectedRRConversion = 0;
+int rejectedGPSConversion = 0;
+int rejectedTPSConversion = 0;
+
+while (getline(in, line)) {
+    if (line.empty()) {
+        rejectedEmptyLine++;
+        continue;
+    }
+    rowCount++;
     
-    bool hasGear = (cGear >= 0);
-    bool hasRPM = (cRPM >= 0);
-    bool hasGearChangeTime = (cGearChangeTime >= 0);
+    vector<string> row = parseCSVLine(line);
     
-    // Check if we have all REQUIRED columns
-    vector<int> requiredCols = {cTime, cAx, cFL, cFR, cRL, cRR, cTPS};
-    bool missingRequired = false;
-    for (int col : requiredCols) {
-        if (col < 0) {
-            missingRequired = true;
-            break;
-        }
+    // Check if row has required columns
+    bool rowComplete = (cTime < (int)row.size() && cAx < (int)row.size() && cTPS < (int)row.size());
+    
+    // Check data source columns
+    if (hasWheelSpeeds) {
+        rowComplete = rowComplete && (cFL < (int)row.size() && cFR < (int)row.size() && 
+                                     cRL < (int)row.size() && cRR < (int)row.size());
+    } else {
+        rowComplete = rowComplete && (cGPSSpeed < (int)row.size());
     }
     
-    if (missingRequired) {
-        cerr << "Could not find required columns.\n";
-        cerr << "Need: Time, accelerometer_racebox_x, front_left_speed, front_right_speed, rear_left_speed, rear_right_speed, tps\n";
-        return 1;
-    }
-    
-    // Info about optional columns
-    if (USE_ADVANCED_COASTDOWN_FILTER) {
-        if (hasGear) cout << "✓ Gear data detected - advanced coastdown filtering enabled\n";
-        else cout << "⚠ Gear data not found - using basic coastdown filtering\n";
-        
-        if (hasRPM) cout << "✓ RPM data detected - will be used in coastdown scoring\n";
-        else cout << "⚠ RPM data not found - coastdown scoring will not include RPM\n";
-    }
-    
-    if (USE_GEAR_CHANGE_FILTER_WOT) {
-        if (hasGear) cout << "✓ Gear change filtering for WOT enabled\n";
-        else cout << "⚠ Gear data not found - gear change filtering disabled\n";
+    if (!rowComplete) {
+        skippedIncompleteRows++;
+        continue;
     }
 
-    cout << "\nReading CSV data...\n";
+    double timeVal = 0, axVal = 0, fl = 0, fr = 0, rl = 0, rr = 0, gpsSpeed = 0, tp = 0;
     
-    vector<double> t_s, ax_mps2, wfl_rads, wfr_rads, wrl_rads, wrr_rads, tps;
-    vector<int> gear;
-    vector<double> rpm;
-    vector<double> gearChangeTime;
+    if (!toDouble(row[cTime], timeVal)) {
+        rejectedTimeConversion++;
+        continue;
+    }
+    if (!toDouble(row[cAx], axVal)) {
+        rejectedAxConversion++;
+        continue;
+    }
     
-    t_s.reserve(10000);
-
-    double t0_ms = 0.0;
-    bool haveT0 = false;
-
-    int rowCount = 0;
-    int skippedIncompleteRows = 0;
-    int rejectedEmptyLine = 0;
-    int rejectedTimeConversion = 0;
-    int rejectedAxConversion = 0;
-    int rejectedFLConversion = 0;
-    int rejectedFRConversion = 0;
-    int rejectedRLConversion = 0;
-    int rejectedRRConversion = 0;
-    int rejectedTPSConversion = 0;
-
-    while (getline(in, line)) {
-        if (line.empty()) {
-            rejectedEmptyLine++;
-            continue;
-        }
-        rowCount++;
-        
-        vector<string> row = parseCSVLine(line);
-        
-        // Check if row has required columns
-        bool rowComplete = true;
-        for (int col : requiredCols) {
-            if (col >= (int)row.size()) {
-                rowComplete = false;
-                break;
-            }
-        }
-        
-        if (!rowComplete) {
-            skippedIncompleteRows++;
-            continue;
-        }
-
-        double timeVal = 0, axVal = 0, fl = 0, fr = 0, rl = 0, rr = 0, tp = 0;
-        if (!toDouble(row[cTime], timeVal)) {
-            rejectedTimeConversion++;
-            continue;
-        }
-        if (!toDouble(row[cAx], axVal)) {
-            rejectedAxConversion++;
-            continue;
-        }
+    // Read speed data based on available source
+    if (hasWheelSpeeds) {
         if (!toDouble(row[cFL], fl)) {
             rejectedFLConversion++;
             continue;
@@ -1363,97 +1398,118 @@ int main() {
             rejectedRRConversion++;
             continue;
         }
-        if (!toDouble(row[cTPS], tp)) {
-            rejectedTPSConversion++;
+    } else {
+        if (!toDouble(row[cGPSSpeed], gpsSpeed)) {
+            rejectedGPSConversion++;
             continue;
         }
+    }
+    
+    if (!toDouble(row[cTPS], tp)) {
+        rejectedTPSConversion++;
+        continue;
+    }
 
-        if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
+    if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
 
-        double tsec = (timeVal - t0_ms) / 1000.0;
+    double tsec = (timeVal - t0_ms) / 1000.0;
 
-        double ax = axVal;
-        if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
+    double ax = axVal;
+    if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
 
-        auto toRads = [](double s) -> double {
-            if (SPEED_INPUT_IS_KPH) {
-                return (s * KPH_TO_MPS) / R_EFF_B;
-            }
-            return s / R_EFF_B;
-        };
+    auto toRads = [](double s) -> double {
+        if (SPEED_INPUT_IS_KPH) {
+            return (s * KPH_TO_MPS) / R_EFF_B;
+        }
+        return s / R_EFF_B;
+    };
 
-        t_s.push_back(tsec);
-        ax_mps2.push_back(ax);
+    t_s.push_back(tsec);
+    ax_mps2.push_back(ax);
+    
+    if (hasWheelSpeeds) {
         wfl_rads.push_back(toRads(fl));
         wfr_rads.push_back(toRads(fr));
         wrl_rads.push_back(toRads(rl));
         wrr_rads.push_back(toRads(rr));
-        tps.push_back(tp);
-        
-        // Read optional columns (unchanged)
-        if (hasGear && cGear < (int)row.size()) {
-            double gearVal = 0;
-            if (toDouble(row[cGear], gearVal)) {
-                gear.push_back((int)round(gearVal));
-            } else {
-                gear.push_back(-1);
-            }
+        gps_speed_kph.push_back(0); // Not used
+    } else {
+        // GPS speed mode - store GPS speed, wheel speeds are invalid
+        wfl_rads.push_back(0);
+        wfr_rads.push_back(0);
+        wrl_rads.push_back(0);
+        wrr_rads.push_back(0);
+        gps_speed_kph.push_back(gpsSpeed); // GPS speed is already in km/h typically
+    }
+    
+    tps.push_back(tp);
+    
+    // Read optional columns
+    if (hasGear && cGear < (int)row.size()) {
+        double gearVal = 0;
+        if (toDouble(row[cGear], gearVal)) {
+            gear.push_back((int)round(gearVal));
         } else {
             gear.push_back(-1);
         }
-        
-        if (hasRPM && cRPM < (int)row.size()) {
-            double rpmVal = 0;
-            if (toDouble(row[cRPM], rpmVal)) {
-                rpm.push_back(rpmVal);
-            } else {
-                rpm.push_back(0);
-            }
+    } else {
+        gear.push_back(-1);
+    }
+    
+    if (hasRPM && cRPM < (int)row.size()) {
+        double rpmVal = 0;
+        if (toDouble(row[cRPM], rpmVal)) {
+            rpm.push_back(rpmVal);
         } else {
             rpm.push_back(0);
         }
-        
-        if (hasGearChangeTime && cGearChangeTime < (int)row.size()) {
-            double gctVal = 0;
-            if (toDouble(row[cGearChangeTime], gctVal)) {
-                gearChangeTime.push_back(gctVal);
-            } else {
-                gearChangeTime.push_back(0);
-            }
+    } else {
+        rpm.push_back(0);
+    }
+    
+    if (hasGearChangeTime && cGearChangeTime < (int)row.size()) {
+        double gctVal = 0;
+        if (toDouble(row[cGearChangeTime], gctVal)) {
+            gearChangeTime.push_back(gctVal);
         } else {
             gearChangeTime.push_back(0);
         }
+    } else {
+        gearChangeTime.push_back(0);
     }
-    
-    if (skippedIncompleteRows > 0) {
-        cout << "Skipped " << skippedIncompleteRows << " incomplete rows (missing required columns)\n";
-    }
+}
 
-    if (t_s.size() < 10) {
-        cerr << "Not enough usable rows.\n";
-        return 1;
-    }
-    
-    cout << "Read " << t_s.size() << " valid samples from " << rowCount << " rows\n";
+if (skippedIncompleteRows > 0) {
+    cout << "Skipped " << skippedIncompleteRows << " incomplete rows (missing required columns)\n";
+}
 
-    // Print detailed rejection reasons
-    int totalRejected = rejectedEmptyLine + skippedIncompleteRows + rejectedTimeConversion + 
-                        rejectedAxConversion + rejectedFLConversion + rejectedFRConversion + 
-                        rejectedRLConversion + rejectedRRConversion + rejectedTPSConversion;
-    
-    if (totalRejected > 0) {
-        cout << "\n=== CSV Row Rejection Summary ===\n";
-        cout << "Total rows processed: " << rowCount + rejectedEmptyLine << "\n";
-        cout << "Total rows rejected: " << totalRejected << "\n";
-        cout << "\nRejection reasons:\n";
-        if (rejectedEmptyLine > 0)
-            cout << "  Empty lines: " << rejectedEmptyLine << "\n";
-        if (skippedIncompleteRows > 0)
-            cout << "  Missing required columns: " << skippedIncompleteRows << "\n";
-        if (rejectedTimeConversion > 0)
-            cout << "  Time conversion failed: " << rejectedTimeConversion << "\n";
-        if (rejectedAxConversion > 0)
-            cout << "  Accelerometer conversion failed: " << rejectedAxConversion << "\n";
+if (t_s.size() < 10) {
+    cerr << "Not enough usable rows.\n";
+    return 1;
+}
+
+cout << "Read " << t_s.size() << " valid samples from " << rowCount << " rows\n";
+
+// Print detailed rejection reasons
+int totalRejected = rejectedEmptyLine + skippedIncompleteRows + rejectedTimeConversion + 
+                    rejectedAxConversion + rejectedFLConversion + rejectedFRConversion + 
+                    rejectedRLConversion + rejectedRRConversion + rejectedGPSConversion + 
+                    rejectedTPSConversion;
+
+if (totalRejected > 0) {
+    cout << "\n=== CSV Row Rejection Summary ===\n";
+    cout << "Total rows processed: " << rowCount + rejectedEmptyLine << "\n";
+    cout << "Total rows rejected: " << totalRejected << "\n";
+    cout << "\nRejection reasons:\n";
+    if (rejectedEmptyLine > 0)
+        cout << "  Empty lines: " << rejectedEmptyLine << "\n";
+    if (skippedIncompleteRows > 0)
+        cout << "  Missing required columns: " << skippedIncompleteRows << "\n";
+    if (rejectedTimeConversion > 0)
+        cout << "  Time conversion failed: " << rejectedTimeConversion << "\n";
+    if (rejectedAxConversion > 0)
+        cout << "  Accelerometer conversion failed: " << rejectedAxConversion << "\n";
+    if (hasWheelSpeeds) {
         if (rejectedFLConversion > 0)
             cout << "  Front left speed conversion failed: " << rejectedFLConversion << "\n";
         if (rejectedFRConversion > 0)
@@ -1462,89 +1518,104 @@ int main() {
             cout << "  Rear left speed conversion failed: " << rejectedRLConversion << "\n";
         if (rejectedRRConversion > 0)
             cout << "  Rear right speed conversion failed: " << rejectedRRConversion << "\n";
-        if (rejectedTPSConversion > 0)
-            cout << "  TPS conversion failed: " << rejectedTPSConversion << "\n";
-        cout << "\n";
+    } else {
+        if (rejectedGPSConversion > 0)
+            cout << "  GPS speed conversion failed: " << rejectedGPSConversion << "\n";
     }
+    if (rejectedTPSConversion > 0)
+        cout << "  TPS conversion failed: " << rejectedTPSConversion << "\n";
+    cout << "\n";
+}
 
-    const double m = VEHICLE_MASS_KG;
-    const double m_eq = m * (1.0 + ROT_MASS_FRAC);
+const double m = VEHICLE_MASS_KG;
+const double m_eq = m * (1.0 + ROT_MASS_FRAC);
 
-    // Compute gear change times (for filtering)
-    vector<double> lastGearChangeTime(t_s.size(), -999.0);
-    if (hasGear) {
-        for (size_t i = 1; i < t_s.size(); i++) {
-            if (gear[i] != gear[i-1] && gear[i] > 0 && gear[i-1] > 0) {
-                lastGearChangeTime[i] = t_s[i];
-            } else {
-                lastGearChangeTime[i] = lastGearChangeTime[i-1];
-            }
+// Compute gear change times (for filtering)
+vector<double> lastGearChangeTime(t_s.size(), -999.0);
+if (hasGear) {
+    for (size_t i = 1; i < t_s.size(); i++) {
+        if (gear[i] != gear[i-1] && gear[i] > 0 && gear[i-1] > 0) {
+            lastGearChangeTime[i] = t_s[i];
+        } else {
+            lastGearChangeTime[i] = lastGearChangeTime[i-1];
         }
     }
+}
 
-    // Compute vehicle dynamics
-    vector<double> coastV, coastF;
-    coastV.reserve(t_s.size());
-    coastF.reserve(t_s.size());
+// Compute vehicle dynamics
+vector<double> coastV, coastF;
+coastV.reserve(t_s.size());
+coastF.reserve(t_s.size());
 
-    vector<double> vFront(t_s.size()), vRear(t_s.size());
-    vector<double> slipRel(t_s.size()), slipDiff(t_s.size());
-    vector<double> FzF(t_s.size()), FzR(t_s.size());
-    vector<double> rF(t_s.size()), rR(t_s.size());
+vector<double> vFront(t_s.size()), vRear(t_s.size());
+vector<double> slipRel(t_s.size()), slipDiff(t_s.size());
+vector<double> FzF(t_s.size()), FzR(t_s.size());
+vector<double> rF(t_s.size()), rR(t_s.size());
+
+int coastdownRejectedGear = 0;
+int coastdownRejectedScore = 0;
+int coastdownAccepted = 0;
+
+// NEW: Additional coastdown rejection tracking
+int coastdownRejectedTPS = 0;
+int coastdownRejectedSpeed = 0;
+int coastdownRejectedAccel = 0;
+int coastdownRejectedNegativeForce = 0;
+int coastdownRejectedNonFinite = 0;
+
+for (size_t i = 0; i < t_s.size(); i++) {
+    double ax = ax_mps2[i];
+    double v = 0; // Vehicle speed in km/h
     
-    int coastdownRejectedGear = 0;
-    int coastdownRejectedScore = 0;
-    int coastdownAccepted = 0;
+    if (hasWheelSpeeds) {
+        // Calculate from wheel speeds
+        v = 0.5 * ((wfl_rads[i] + wfr_rads[i]) * R_EFF_B + 
+                   (wrl_rads[i] + wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH;
+    } else {
+        // Use GPS speed directly
+        v = gps_speed_kph[i];
+    }
+
+    // Calculate total downforce
+    double F_downforce = calcDownforceTotal(v);
     
-    // NEW: Additional coastdown rejection tracking
-    int coastdownRejectedTPS = 0;
-    int coastdownRejectedSpeed = 0;
-    int coastdownRejectedAccel = 0;
-    int coastdownRejectedNegativeForce = 0;
-    int coastdownRejectedNonFinite = 0;
+    // Distribute downforce between axles
+    double F_down_front = F_downforce * (1.0 - AERO_DIST);
+    double F_down_rear = F_downforce * AERO_DIST;
 
-    for (size_t i = 0; i < t_s.size(); i++) {
-        double ax = ax_mps2[i];
-        double v = 0.5 * ((wfl_rads[i] + wfr_rads[i]) * R_EFF_B + 
-                          (wrl_rads[i] + wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH; // rough speed estimate
+    // Load transfer with aerodynamic downforce
+    double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
+                 - m * ax * (CG_HEIGHT_M / WHEELBASE_M)
+                 + F_down_front;
+    double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
+                 + m * ax * (CG_HEIGHT_M / WHEELBASE_M)
+                 + F_down_rear;
 
-        // Calculate total downforce
-        double F_downforce = calcDownforceTotal(v);
-        
-        // Distribute downforce between axles
-        double F_down_front = F_downforce * (1.0 - AERO_DIST);
-        double F_down_rear = F_downforce * AERO_DIST;
+    fzF = max(0.0, fzF);
+    fzR = max(0.0, fzR);
 
-        // Load transfer with aerodynamic downforce
-        double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
-                     - m * ax * (CG_HEIGHT_M / WHEELBASE_M)
-                     + F_down_front;
-        double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
-                     + m * ax * (CG_HEIGHT_M / WHEELBASE_M)
-                     + F_down_rear;
+    FzF[i] = fzF;
+    FzR[i] = fzR;
 
-        fzF = max(0.0, fzF);
-        fzR = max(0.0, fzR);
+    double fzFWheel = fzF * 0.5;
+    double fzRWheel = fzR * 0.5;
 
-        FzF[i] = fzF;
-        FzR[i] = fzR;
+    double rf = calcEffectiveRadius(fzFWheel);
+    double rr_eff = calcEffectiveRadius(fzRWheel);
 
-        double fzFWheel = fzF * 0.5;
-        double fzRWheel = fzR * 0.5;
+    rF[i] = rf;
+    rR[i] = rr_eff;
 
-        double rf = calcEffectiveRadius(fzFWheel);
-        double rr_eff = calcEffectiveRadius(fzRWheel);
-
-        rF[i] = rf;
-        rR[i] = rr_eff;
-
+    double vF = 0, vR = 0;
+    
+    if (hasWheelSpeeds) {
         double vfl = wfl_rads[i] * rf * MPS_TO_KPH;
         double vfr = wfr_rads[i] * rf * MPS_TO_KPH;
         double vrl = wrl_rads[i] * rr_eff * MPS_TO_KPH;
         double vrr = wrr_rads[i] * rr_eff * MPS_TO_KPH;
 
-        double vF = 0.5 * (vfl + vfr);
-        double vR = 0.5 * (vrl + vrr);
+        vF = 0.5 * (vfl + vfr);
+        vR = 0.5 * (vrl + vrr);
 
         vFront[i] = vF;
         vRear[i] = vR;
@@ -1553,113 +1624,122 @@ int main() {
         else slipRel[i] = NAN;
 
         slipDiff[i] = (vR - vF);
+    } else {
+        // GPS mode - cannot calculate slip ratio
+        vF = v;
+        vR = v;
+        vFront[i] = v;
+        vRear[i] = v;
+        slipRel[i] = NAN;
+        slipDiff[i] = NAN;
+    }
 
-        // Coastdown detection with optional advanced filtering
-        // Check basic conditions first
-        if (tps[i] > TPS_COAST_MAX) {
-            continue; // Not coastdown - don't count
+    // Coastdown detection with optional advanced filtering
+    // Check basic conditions first
+    if (tps[i] > TPS_COAST_MAX) {
+        continue; // Not coastdown - don't count
+    }
+    
+    if (vF < COAST_MIN_SPEED) {
+        coastdownRejectedSpeed++;
+        continue;
+    }
+    
+    if (ax > COAST_MIN_DECEL) {
+        coastdownRejectedAccel++;
+        continue;
+    }
+    
+    if (ax < COAST_MAX_DECEL) {
+        coastdownRejectedAccel++;
+        continue;
+    }
+    
+    // Passed basic coastdown criteria
+    bool accept = true;
+    
+    // Check gear change time filter
+    if (USE_ADVANCED_COASTDOWN_FILTER && hasGear) {
+        if ((t_s[i] - lastGearChangeTime[i]) <= COASTDOWN_GEAR_CHANGE_REJECT_TIME) {
+            accept = false;
+            coastdownRejectedGear++;
         }
         
-        if (vF < COAST_MIN_SPEED) {
-            coastdownRejectedSpeed++;
-            continue;
-        }
-        
-        if (ax > COAST_MIN_DECEL) {
-            coastdownRejectedAccel++;
-            continue;
-        }
-        
-        if (ax < COAST_MAX_DECEL) {
-            coastdownRejectedAccel++;
-            continue;
-        }
-        
-        // Passed basic coastdown criteria
-        bool accept = true;
-        
-        // Check gear change time filter
-        if (USE_ADVANCED_COASTDOWN_FILTER && hasGear) {
-            if ((t_s[i] - lastGearChangeTime[i]) <= COASTDOWN_GEAR_CHANGE_REJECT_TIME) {
-                accept = false;
-                coastdownRejectedGear++;
-            }
-            
-            // Check active gear changing
-            if (hasGearChangeTime && gearChangeTime[i] > 0.1) {
-                accept = false;
-                coastdownRejectedGear++;
-            }
-        }
-        
-        // Weighted score filter
-        if (accept && USE_ADVANCED_COASTDOWN_FILTER) {
-            double score = computeCoastdownScore(gear[i], ax, rpm[i], hasGear, hasRPM);
-            if (score < COASTDOWN_MIN_SCORE) {
-                accept = false;
-                coastdownRejectedScore++;
-            }
-        }
-        
-        if (accept) {
-            double Froad = -m_eq * ax;
-            if (Froad <= 0.0) {
-                coastdownRejectedNegativeForce++;
-            } else if (!isfinite(Froad)) {
-                coastdownRejectedNonFinite++;
-            } else {
-                coastV.push_back(vF);
-                coastF.push_back(Froad);
-                coastdownAccepted++;
-            }
+        // Check active gear changing
+        if (hasGearChangeTime && gearChangeTime[i] > 0.1) {
+            accept = false;
+            coastdownRejectedGear++;
         }
     }
     
-    cout << "\n=== Coastdown Detection Summary ===\n";
-    cout << "Total samples analyzed: " << t_s.size() << "\n";
-    cout << "Coastdown candidates (TPS <= " << TPS_COAST_MAX << "): " 
-         << (coastdownAccepted + coastdownRejectedSpeed + coastdownRejectedAccel + 
-             coastdownRejectedGear + coastdownRejectedScore + coastdownRejectedNegativeForce + 
-             coastdownRejectedNonFinite) << "\n";
-    cout << "\nCoastdown rejection breakdown:\n";
-    if (coastdownRejectedSpeed > 0)
-        cout << "  Speed too low (< " << COAST_MIN_SPEED << " km/h): " << coastdownRejectedSpeed << "\n";
-    if (coastdownRejectedAccel > 0)
-        cout << "  Acceleration out of range (" << COAST_MAX_DECEL << " to " << COAST_MIN_DECEL << " m/s²): " 
-             << coastdownRejectedAccel << "\n";
-    if (coastdownRejectedGear > 0)
-        cout << "  Gear change filter: " << coastdownRejectedGear << "\n";
-    if (coastdownRejectedScore > 0)
-        cout << "  Low quality score (< " << COASTDOWN_MIN_SCORE << "): " << coastdownRejectedScore << "\n";
-    if (coastdownRejectedNegativeForce > 0)
-        cout << "  Negative/zero force: " << coastdownRejectedNegativeForce << "\n";
-    if (coastdownRejectedNonFinite > 0)
-        cout << "  Non-finite force: " << coastdownRejectedNonFinite << "\n";
-    cout << "  ✓ ACCEPTED: " << coastdownAccepted << "\n";
-
-    // =========================
-    // COASTDOWN PROCESSING
-    // =========================
+    // Weighted score filter
+    if (accept && USE_ADVANCED_COASTDOWN_FILTER) {
+        double score = computeCoastdownScore(gear[i], ax, rpm[i], hasGear, hasRPM);
+        if (score < COASTDOWN_MIN_SCORE) {
+            accept = false;
+            coastdownRejectedScore++;
+        }
+    }
     
-    double A = currentCar.roadLoad.A;
-    double B = currentCar.roadLoad.B;
-    double C = currentCar.roadLoad.C;
-
-    RoadLoadCoeff newCoeff, combinedCoeff;
-    bool hasNewCoastdown = (coastV.size() >= 12);
-
-    if (hasNewCoastdown) {
-        cout << "\nNew coastdown data found (" << coastV.size() << " points)\n";
-
-        bool newFitOK;
-        if (USE_KNOWN_DRAG) {
-            // Fit only rolling resistance (A, B), drag is known
-            newFitOK = fitRoadLoadAB(coastV, coastF, newCoeff.A, newCoeff.B);
-            newCoeff.C = 0.0; // C is handled by drag formula
-            cout << "Using known aerodynamic drag: F_drag = 0.5 * " << AERO_CDA << " * " << AIR_DENSITY 
-                 << " * v^2\n";
+    if (accept) {
+        double Froad = -m_eq * ax;
+        if (Froad <= 0.0) {
+            coastdownRejectedNegativeForce++;
+        } else if (!isfinite(Froad)) {
+            coastdownRejectedNonFinite++;
         } else {
-            newFitOK = fitRoadLoadABC(coastV, coastF, newCoeff.A, newCoeff.B, newCoeff.C);
+            coastV.push_back(vF);
+            coastF.push_back(Froad);
+            coastdownAccepted++;
+        }
+    }
+}
+    
+cout << "\n=== Coastdown Detection Summary ===\n";
+cout << "Total samples analyzed: " << t_s.size() << "\n";
+cout << "Coastdown candidates (TPS <= " << TPS_COAST_MAX << "): " 
+     << (coastdownAccepted + coastdownRejectedSpeed + coastdownRejectedAccel + 
+         coastdownRejectedGear + coastdownRejectedScore + coastdownRejectedNegativeForce + 
+         coastdownRejectedNonFinite) << "\n";
+cout << "\nCoastdown rejection breakdown:\n";
+if (coastdownRejectedSpeed > 0)
+    cout << "  Speed too low (< " << COAST_MIN_SPEED << " km/h): " << coastdownRejectedSpeed << "\n";
+if (coastdownRejectedAccel > 0)
+    cout << "  Acceleration out of range (" << COAST_MAX_DECEL << " to " << COAST_MIN_DECEL << " m/s²): " 
+         << coastdownRejectedAccel << "\n";
+if (coastdownRejectedGear > 0)
+    cout << "  Gear change filter: " << coastdownRejectedGear << "\n";
+if (coastdownRejectedScore > 0)
+    cout << "  Low quality score (< " << COASTDOWN_MIN_SCORE << "): " << coastdownRejectedScore << "\n";
+if (coastdownRejectedNegativeForce > 0)
+    cout << "  Negative/zero force: " << coastdownRejectedNegativeForce << "\n";
+if (coastdownRejectedNonFinite > 0)
+    cout << "  Non-finite force: " << coastdownRejectedNonFinite << "\n";
+cout << "  ✓ ACCEPTED: " << coastdownAccepted << "\n";
+
+// =========================
+// COASTDOWN PROCESSING
+// =========================
+    
+double A = currentCar.roadLoad.A;
+double B = currentCar.roadLoad.B;
+double C = currentCar.roadLoad.C;
+
+RoadLoadCoeff newCoeff, combinedCoeff;
+bool hasNewCoastdown = (coastV.size() >= 12);
+
+if (hasNewCoastdown) {
+    cout << "\nNew coastdown data found (" << coastV.size() << " points)\n";
+
+    bool newFitOK;
+    if (USE_KNOWN_DRAG) {
+        // Fit only rolling resistance (A, B), drag is known
+        newFitOK = fitRoadLoadAB(coastV, coastF, newCoeff.A, newCoeff.B);
+        newCoeff.C = 0.0; // C is handled by drag formula
+        cout << "Using known aerodynamic drag: F_drag = 0.5 * " << AERO_CDA << " * " << AIR_DENSITY 
+             << " * v^2\n";
+    } else {
+        newFitOK = fitRoadLoadABC(coastV, coastF, newCoeff.A, newCoeff.B, newCoeff.C);
     }
     
     newCoeff.numPoints = coastV.size();
@@ -2118,8 +2198,7 @@ for (int vb = 0; vb < nSpeedBins; vb++) {
 
     if (!isfinite(bestSlip)) {
         outOptSlipSpeed << vCenter << ",,,0\n";
-    }
-    else {
+    } else {
         outOptSlipSpeed << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
     }
 }
@@ -2133,9 +2212,9 @@ outSlipDiffCurrent.close();
 outOptSlipSpeed.close();
 outOptSlipCurrent.close();
 
-// =========================
-// INTERACTIVE PLOT MENU
-// =========================
+ // =========================
+    // INTERACTIVE PLOT MENU
+    // =========================
     
 cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
 cout << "║  All analysis complete! Would you like to plot Fx vs Slip Ratio?  ║\n";
