@@ -37,11 +37,11 @@ namespace fs = std::filesystem;
 #define AERO_CDA           0          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
-#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
+#define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    152.249    // Constant term [N] (rolling resistance base)
 #define PREDEFINED_ROAD_LOAD_B    10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
-#define PREDEFINED_ROAD_LOAD_C    -0.050086    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
+#define PREDEFINED_ROAD_LOAD_C    0    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
 
 // Unit conversion
 #define MPS_TO_KPH 3.6
@@ -58,8 +58,8 @@ namespace fs = std::filesystem;
 #define R_MIN_M            0.150      // clamp so you don't create unrealistic radii
 
 // Slip computation guards
-#define EPS_SPEED_KPH      1        // below this vehicle speed we avoid slip ratio explosion
-#define MIN_SPEED_FOR_FX   5        // only compute Fx/slip curves above this speed (km/h)
+#define EPS_SPEED_KPH      10        // below this vehicle speed we avoid slip ratio explosion
+#define MIN_SPEED_FOR_FX   10        // only compute Fx/slip curves above this speed (km/h)
 
 // Segment detection thresholds
 #define TPS_WOT_MIN        90.0       // WOT segment definition
@@ -89,9 +89,29 @@ namespace fs = std::filesystem;
 #define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
 #define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
 
-// OPTIONAL: Gear change filtering for WOT (0 = disabled, 1 = enabled)
-#define USE_GEAR_CHANGE_FILTER_WOT 1
-#define WOT_GEAR_CHANGE_REJECT_TIME 1.0       // seconds after gear change to reject WOT samples
+// =========================
+// Gear Change Filtering Configuration
+// =========================
+// Filter modes:
+//   0 = disabled (no gear change filtering)
+//   1 = manual (detect gear changes from gear column transitions)
+//   2 = auto (use gear_change_time column - recommended if available)
+#define GEAR_CHANGE_FILTER_MODE_WOT    2
+#define GEAR_CHANGE_FILTER_MODE_COAST  2
+
+// Threshold in ms - gear_change_time above this means shift is in progress
+#define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
+
+// Time to reject AFTER shift completes (gear_change_time returns to ~0)
+#define WOT_POST_SHIFT_REJECT_TIME     0.1    // seconds after shift completes for WOT
+#define COAST_POST_SHIFT_REJECT_TIME   1.0    // seconds after shift completes for coastdown
+
+// Legacy manual mode settings (used when FILTER_MODE = 1)
+#define WOT_GEAR_CHANGE_REJECT_TIME    0.3    // seconds after gear column changes
+#define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear column changes
+
+// WOT acceleration filtering
+#define WOT_MIN_ACCEL_MPS2     0.05    // Minimum acceleration for valid WOT sample (m/s²)
 
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width
@@ -261,6 +281,70 @@ vector<BinStats> computeBinnedStats(const vector<double>& values, const vector<d
     }
     
     return results;
+}
+
+
+// =========================
+// Gear Shift State Tracking (for auto mode)
+// =========================
+struct GearShiftState {
+    bool isShifting;           // true if gear_change_time > threshold
+    double shiftCompleteTime;  // timestamp when shift completed (gear_change_time dropped)
+
+    GearShiftState() : isShifting(false), shiftCompleteTime(-999.0) {}
+};
+
+// Helper function to determine if sample should be rejected due to gear change
+static bool shouldRejectForGearChange(
+    int filterMode,
+    double currentTime,
+    double gearChangeTimeMs,      // from gear_change_time column (ms)
+    double lastGearChangeTime,    // from manual tracking (timestamp)
+    GearShiftState& shiftState,   // state tracking for auto mode
+    double postShiftRejectTime,   // time to reject after shift completes
+    double manualRejectTime,      // time to reject in manual mode
+    bool hasGearChangeTimeCol,
+    bool hasGear)
+{
+    if (filterMode == 0) {
+        return false;  // Filtering disabled
+    }
+
+    if (filterMode == 2 && hasGearChangeTimeCol) {
+        // AUTO MODE: Use gear_change_time column
+
+        bool currentlyShifting = (gearChangeTimeMs > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS);
+
+        // Detect shift completion (transition from shifting to not shifting)
+        if (shiftState.isShifting && !currentlyShifting) {
+            shiftState.shiftCompleteTime = currentTime;
+        }
+        shiftState.isShifting = currentlyShifting;
+
+        // Reject if currently shifting
+        if (currentlyShifting) {
+            return true;
+        }
+
+        // Reject for post-shift period
+        if (shiftState.shiftCompleteTime > 0 &&
+            (currentTime - shiftState.shiftCompleteTime) <= postShiftRejectTime) {
+            return true;
+        }
+
+        return false;
+    }
+
+    if (filterMode == 1 && hasGear) {
+        // MANUAL MODE: Use gear column transitions
+        if ((currentTime - lastGearChangeTime) <= manualRejectTime) {
+            return true;
+        }
+        return false;
+    }
+
+    // Fallback: no filtering if required data not available
+    return false;
 }
 
 // =========================
@@ -897,13 +981,13 @@ static void interpolateFileData(vector<double>& t_s, vector<double>& ax_mps2, ve
         new_wrr.resize(newTimes.size(), 0);
     }
 
-    vector<int> new_gear = hasGear ?
+    vector<int> new_gear = hasGear ? 
         interpolateVectorInt(origTimes, gear, newTimes) : vector<int>(newTimes.size(), -1);
 
-    vector<double> new_rpm = hasRPM ?
+    vector<double> new_rpm = hasRPM ? 
         interpolateVector(origTimes, rpm, newTimes) : vector<double>(newTimes.size(), 0);
 
-    vector<double> new_gct = hasGearChangeTime ?
+    vector<double> new_gct = hasGearChangeTime ? 
         interpolateVector(origTimes, gearChangeTime, newTimes) : vector<double>(newTimes.size(), 0);
 
     // Replace original data with interpolated data
@@ -1167,12 +1251,13 @@ void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<
 }
 
 // =========================
-// Generate 3D Surface Plot (Fx vs Speed vs Slip)
+// Generate 3D Sccatter Plot (Fx vs Speed vs Slip)
 // =========================
-
-void generate3DSurfacePlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
-                           int nSpeedBins, int nRelBins, const string& carName) {
-    string scriptName = "plot_3d_surface_fx_speed_slip.py";
+void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                           int nSpeedBins, int nRelBins, const string& carName,
+                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
+                           const vector<double>& rawFx) {
+    string scriptName = "plot_3d_scatter_fx_speed_slip.py";
     ofstream pyScript(scriptName);
     
     if (!pyScript.is_open()) {
@@ -1185,62 +1270,62 @@ void generate3DSurfacePlot(const vector<vector<double>>& sumFx, const vector<vec
     pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
     pyScript << "import numpy as np\n\n";
     
-    pyScript << "# Generate data grid\n";
-    pyScript << "speed_bins = np.linspace(" << SPEED_MIN_BIN << ", " << SPEED_MAX_BIN << ", " << nSpeedBins << ")\n";
-    pyScript << "slip_bins = np.linspace(" << SLIP_REL_MIN << ", " << SLIP_REL_MAX << ", " << nRelBins << ")\n";
-    pyScript << "Speed, Slip = np.meshgrid(speed_bins, slip_bins)\n\n";
-    
-    pyScript << "# Fx data (transposed for meshgrid)\n";
-    pyScript << "Fx = np.array([\n";
-    for (int sb = 0; sb < nRelBins; sb++) {
-        pyScript << "    [";
-        for (int vb = 0; vb < nSpeedBins; vb++) {
-            if (cntFx[vb][sb] > 0) {
-                double fx = sumFx[vb][sb] / cntFx[vb][sb];
-                pyScript << fx;
-            } else {
-                pyScript << "np.nan";
-            }
-            if (vb < nSpeedBins - 1) pyScript << ", ";
-        }
-        pyScript << "]";
-        if (sb < nRelBins - 1) pyScript << ",\n";
-        else pyScript << "\n";
+    // Write raw data points
+    pyScript << "# Raw data points\n";
+    pyScript << "speeds = np.array([";
+    for (size_t i = 0; i < rawSpeeds.size(); i++) {
+        pyScript << rawSpeeds[i];
+        if (i < rawSpeeds.size() - 1) pyScript << ", ";
+        if (i % 20 == 19) pyScript << "\n    ";  // Line break for readability
     }
     pyScript << "])\n\n";
     
-    pyScript << "# Create 3D surface plot\n";
+    pyScript << "slips = np.array([";
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        pyScript << rawSlips[i];
+        if (i < rawSlips.size() - 1) pyScript << ", ";
+        if (i % 20 == 19) pyScript << "\n    ";
+    }
+    pyScript << "])\n\n";
+    
+    pyScript << "fx = np.array([";
+    for (size_t i = 0; i < rawFx.size(); i++) {
+        pyScript << rawFx[i];
+        if (i < rawFx.size() - 1) pyScript << ", ";
+        if (i % 20 == 19) pyScript << "\n    ";
+    }
+    pyScript << "])\n\n";
+    
+    pyScript << "# Create 3D scatter plot\n";
     pyScript << "fig = plt.figure(figsize=(14, 10))\n";
     pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
     
-    pyScript << "# Plot surface (mask NaN values)\n";
-    pyScript << "surf = ax.plot_surface(Speed, Slip, Fx, cmap='viridis', alpha=0.8, "
-             << "edgecolor='none', antialiased=True)\n\n";
-    
-    pyScript << "# Add contour projection on bottom\n";
-    pyScript << "ax.contourf(Speed, Slip, Fx, zdir='z', offset=np.nanmin(Fx)-100, cmap='viridis', alpha=0.5)\n\n";
+    pyScript << "# Scatter plot with color based on Fx value\n";
+    pyScript << "scatter = ax.scatter(speeds, slips, fx, c=fx, cmap='viridis', "
+             << "s=2, alpha=1.0, edgecolors='none')\n\n";
     
     pyScript << "# Labels and title\n";
     pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
     pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
     pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title('3D Surface: Fx vs Speed vs Slip Ratio - " << carName 
-             << "', fontsize=14, fontweight='bold', pad=20)\n\n";
+    pyScript << "ax.set_title('3D Scatter: Fx vs Speed vs Slip Ratio - " << carName 
+             << " (" << rawSpeeds.size() << " points)', fontsize=14, fontweight='bold', pad=20)\n\n";
     
     pyScript << "# Color bar\n";
-    pyScript << "fig.colorbar(surf, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
     
     pyScript << "# Adjust viewing angle\n";
     pyScript << "ax.view_init(elev=25, azim=45)\n\n";
     
     pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_surface_fx_speed_slip.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('3D surface plot saved as: plot_3d_surface_fx_speed_slip.png')\n";
+    pyScript << "plt.savefig('plot_3d_scatter_fx_speed_slip.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print(f'3D scatter plot saved with {len(speeds)} data points')\n";
     pyScript << "plt.show()\n";
     
     pyScript.close();
     
-    cout << "\n✓ 3D surface plot script generated: " << scriptName << "\n";
+    cout << "\n✓ 3D scatter plot script generated: " << scriptName << "\n";
+    cout << "  Data points: " << rawSpeeds.size() << "\n";
     cout << "Generating 3D plot...\n";
     
     string pythonCmd = "python " + scriptName;
@@ -1257,14 +1342,14 @@ void generate3DSurfacePlot(const vector<vector<double>>& sumFx, const vector<vec
 // =========================
 
 void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
-                         int nSpeedBins, int nRelBins, const string& carName) {
+                         int nSpeedBins, int nRelBins, const CarData& car) {
     while (true) {
         cout << "\n╔════════════════════════════════════════════════════════════╗\n";
         cout << "║          Interactive Fx vs Slip Plotter                   ║\n";
         cout << "╠════════════════════════════════════════════════════════════╣\n";
         cout << "║  Options:                                                  ║\n";
         cout << "║  1. Plot Fx vs Slip at specific speed                     ║\n";
-        cout << "║  2. Generate 3D surface plot (Fx vs Speed vs Slip)        ║\n";
+        cout << "║  2. Generate 3D scatter plot (Fx vs Speed vs Slip)        ║\n";
         cout << "║  0. Exit plotter                                           ║\n";
         cout << "╚════════════════════════════════════════════════════════════╝\n";
         cout << "Choice: ";
@@ -1296,10 +1381,11 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
                 continue;
             }
             
-            generatePythonPlotScript(sumFx, cntFx, nSpeedBins, nRelBins, querySpeed, carName);
+            generatePythonPlotScript(sumFx, cntFx, nSpeedBins, nRelBins, querySpeed, car.name);
         }
         else if (menuChoice == 2) {
-            generate3DSurfacePlot(sumFx, cntFx, nSpeedBins, nRelBins, carName);
+            generate3DScatterPlot(sumFx, cntFx, nSpeedBins, nRelBins, car.name, 
+                                  car.slipRelSamples_speed, car.slipRelSamples_slip, car.slipRelSamples_Fx);
         }
         else {
             cout << "Invalid choice.\n";
@@ -1459,7 +1545,7 @@ int main() {
                 cout << "\nBuilt 2D grid from " << currentCar.slipRelSamples_slip.size() 
                      << " stored samples.\n";
                 
-                interactivePlotMenu(sumFxStored, cntFxStored, nSpeedBins, nRelBins, currentCar.name);
+                interactivePlotMenu(sumFxStored, cntFxStored, nSpeedBins, nRelBins, currentCar);
                 
                 cout << "\nExiting...\n";
                 return 0;
@@ -1532,6 +1618,10 @@ int main() {
         bool hasWheelSpeeds;
         bool hasGear, hasRPM, hasGearChangeTime;
         int validSamples;
+        
+        // Gear shift state tracking for auto mode
+        GearShiftState wotShiftState;
+        GearShiftState coastShiftState;
     };
     vector<FileData> allFileData;
 
@@ -1756,11 +1846,20 @@ int main() {
             
             bool accept = true;
             
-            if (USE_ADVANCED_COASTDOWN_FILTER && fd.hasGear) {
-                if ((fd.t_s[i] - fd.lastGearChangeTime[i]) <= COASTDOWN_GEAR_CHANGE_REJECT_TIME) {
-                    accept = false;
-                }
-                if (fd.hasGearChangeTime && fd.gearChangeTime[i] > 0.1) {
+            // Gear change filtering for coastdown (NEW AUTO MODE)
+            if (GEAR_CHANGE_FILTER_MODE_COAST > 0) {
+                bool rejectGear = shouldRejectForGearChange(
+                    GEAR_CHANGE_FILTER_MODE_COAST,
+                    fd.t_s[i],
+                    fd.gearChangeTime[i],
+                    fd.lastGearChangeTime[i],
+                    fd.coastShiftState,
+                    COAST_POST_SHIFT_REJECT_TIME,
+                    COASTDOWN_GEAR_CHANGE_REJECT_TIME,
+                    fd.hasGearChangeTime,
+                    fd.hasGear
+                );
+                if (rejectGear) {
                     accept = false;
                 }
             }
@@ -2026,14 +2125,25 @@ int main() {
                 // WOT filtering
                 if (fd.tps[i] < TPS_WOT_MIN) continue;
                 if (vF < MIN_SPEED_FOR_FX) continue;
+                if (ax < WOT_MIN_ACCEL_MPS2) continue; // acceleration filter
                 if (!isfinite(Fx)) continue;
 
                 bool acceptWOT = true;
-                if (USE_GEAR_CHANGE_FILTER_WOT && fd.hasGear) {
-                    if ((fd.t_s[i] - fd.lastGearChangeTime[i]) <= WOT_GEAR_CHANGE_REJECT_TIME) {
-                        acceptWOT = false;
-                    }
-                    if (fd.hasGearChangeTime && fd.gearChangeTime[i] > 0.1) {
+                
+                // Gear change filtering for WOT
+                if (GEAR_CHANGE_FILTER_MODE_WOT > 0) {
+                    bool rejectGear = shouldRejectForGearChange(
+                        GEAR_CHANGE_FILTER_MODE_WOT,
+                        fd.t_s[i],
+                        fd.gearChangeTime[i],
+                        fd.lastGearChangeTime[i],
+                        fd.wotShiftState,
+                        WOT_POST_SHIFT_REJECT_TIME,
+                        WOT_GEAR_CHANGE_REJECT_TIME,
+                        fd.hasGearChangeTime,
+                        fd.hasGear
+                    );
+                    if (rejectGear) {
                         acceptWOT = false;
                     }
                 }
@@ -2177,7 +2287,7 @@ int main() {
         cin.ignore();
         
         if (plotChoice == 'y' || plotChoice == 'Y') {
-            interactivePlotMenu(sumFxCombined, cntFxCombined, nSpeedBins, nRelBins, currentCar.name);
+            interactivePlotMenu(sumFxCombined, cntFxCombined, nSpeedBins, nRelBins, currentCar);
         }
     } else {
         cout << "\nNot enough slip data for interactive plotting (need >= 10 samples).\n";
