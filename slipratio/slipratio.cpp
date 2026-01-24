@@ -36,6 +36,14 @@ namespace fs = std::filesystem;
 #define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
 #define AERO_CDA           0          // Drag coefficient × Area (m²) - total CdA of vehicle
 
+// PREDEFINED ROAD LOAD
+#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
+
+#define PREDEFINED_ROAD_LOAD_A    152.249    // Constant term [N] (rolling resistance base)
+#define PREDEFINED_ROAD_LOAD_B    10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
+#define PREDEFINED_ROAD_LOAD_C    -0.050086    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
+
+
 // Unit conversion
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
@@ -1577,262 +1585,299 @@ int main() {
     }
 
     // =========================
-    // PHASE 2: FIT COASTDOWN (combined for all files)
+    // PHASE 2: FIT COASTDOWN (or use predefined values)
     // =========================
 
-    double A = currentCar.roadLoad.A;
-    double B = currentCar.roadLoad.B;
-    double C = currentCar.roadLoad.C;
+    double A, B, C;
 
-    if (processAllFiles) {
-        cout << "\n=== PHASE 2: Fitting combined coastdown from all files ===\n";
-        cout << "Total coastdown points collected: " << allFilesCoastV.size() << "\n";
-    }
-
-    // Combine with existing stored data if available
-    vector<double> combinedCoastV = currentCar.coastdownSpeeds;
-    vector<double> combinedCoastF = currentCar.coastdownForces;
-    combinedCoastV.insert(combinedCoastV.end(), allFilesCoastV.begin(), allFilesCoastV.end());
-    combinedCoastF.insert(combinedCoastF.end(), allFilesCoastF.begin(), allFilesCoastF.end());
-
-    RoadLoadCoeff newCoeff, combinedCoeff;
-    bool hasNewCoastdown = (allFilesCoastV.size() >= 12);
-
-    if (hasNewCoastdown) {
-        bool newFitOK;
+    // Check if using predefined road load (for debugging)
+    if (USE_PREDEFINED_ROAD_LOAD) {
+        A = PREDEFINED_ROAD_LOAD_A;
+        B = PREDEFINED_ROAD_LOAD_B;
+        
         if (USE_KNOWN_DRAG) {
-            newFitOK = fitRoadLoadAB(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B);
-            newCoeff.C = 0.0;
+            C = 0.0;  // C is calculated from drag formula
+            cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+            cout << "║  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          ║\n";
+            cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+            cout << "║  Rolling resistance: F_roll = " << A << " + " << B << "*v             ║\n";
+            cout << "║  Drag: calculated from CdA = " << AERO_CDA << "                       ║\n";
+            cout << "╚════════════════════════════════════════════════════════════════════╝\n";
         } else {
-            newFitOK = fitRoadLoadABC(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B, newCoeff.C);
+            C = PREDEFINED_ROAD_LOAD_C;
+            cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+            cout << "║  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          ║\n";
+            cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+            cout << "║  F_road = " << A << " + " << B << "*v + " << C << "*v²            ║\n";
+            cout << "╚══════════════════════════════════════════════════════════════════════════════╝\n";
         }
-        newCoeff.numPoints = allFilesCoastV.size();
-        newCoeff.timestamp = getCurrentTimestamp();
-
-        if (newFitOK) {
-            cout << "New fit from " << (processAllFiles ? "all files" : "file") << ": F = " 
-                 << newCoeff.A << " + " << newCoeff.B << "*v + " << newCoeff.C << "*v^2\n";
-        }
-
-        if (!isNewCar && currentCar.roadLoad.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
-            bool combinedFitOK;
-            if (USE_KNOWN_DRAG) {
-                combinedFitOK = fitRoadLoadAB(combinedCoastV, combinedCoastF, combinedCoeff.A, combinedCoeff.B);
-                combinedCoeff.C = 0.0;
-            } else {
-                combinedFitOK = fitRoadLoadABC(combinedCoastV, combinedCoastF, 
-                                              combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
-            }
-            combinedCoeff.numPoints = combinedCoastV.size();
-            combinedCoeff.timestamp = getCurrentTimestamp();
-
-            if (combinedFitOK) {
-                cout << "Combined fit (" << combinedCoastV.size() << " points): F = "
-                     << combinedCoeff.A << " + " << combinedCoeff.B << "*v + "
-                     << combinedCoeff.C << "*v^2\n";
-            }
-
-            writeCoastdownComparison(currentCar.roadLoad, newCoeff, combinedCoeff);
-
-            cout << "\nWhich road load should be saved?\n";
-            cout << "1 - Keep OLD fit\n";
-            cout << "2 - Use NEW fit only\n";
-            cout << "3 - Use COMBINED fit (recommended)\n";
-            cout << "Choice: ";
-            int fitChoice;
-            cin >> fitChoice;
-            cin.ignore();
-
-            if (fitChoice == 2) {
-                A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
-                currentCar.roadLoad = newCoeff;
-                currentCar.coastdownSpeeds = allFilesCoastV;
-                currentCar.coastdownForces = allFilesCoastF;
-            } else if (fitChoice == 3 && combinedFitOK) {
-                A = combinedCoeff.A; B = combinedCoeff.B; C = combinedCoeff.C;
-                currentCar.roadLoad = combinedCoeff;
-                currentCar.coastdownSpeeds = combinedCoastV;
-                currentCar.coastdownForces = combinedCoastF;
-            }
-        } else {
-            if (newFitOK) {
-                A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
-                currentCar.roadLoad = newCoeff;
-                currentCar.coastdownSpeeds = allFilesCoastV;
-                currentCar.coastdownForces = allFilesCoastF;
-            }
-        }
+        
+        // Still collect coastdown data for potential future use, but don't fit
+        cout << "Coastdown data collected but NOT used for fitting: " 
+             << allFilesCoastV.size() << " points\n";
+        
+        // Optionally update car data with predefined values
+        currentCar.roadLoad.A = A;
+        currentCar.roadLoad.B = B;
+        currentCar.roadLoad.C = C;
+        currentCar.roadLoad.numPoints = 0;  // Mark as predefined
+        currentCar.roadLoad.timestamp = getCurrentTimestamp() + " (PREDEFINED)";
+        
     } else {
-        if (isNewCar || currentCar.roadLoad.numPoints == 0) {
-            cout << "WARNING: Not enough coastdown data. Using A=B=C=0.\n";
-            A = B = C = 0;
-        } else {
-            cout << "Using stored road load coefficients.\n";
-        }
-    }
+        // Original coastdown fitting logic
+        A = currentCar.roadLoad.A;
+        B = currentCar.roadLoad.B;
+        C = currentCar.roadLoad.C;
 
-    cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n\n";
-
-    // =========================
-    // PHASE 3: PROCESS WOT DATA (using combined coastdown fit)
-    // =========================
-
-    if (processAllFiles) {
-        cout << "=== PHASE 3: Processing WOT data from all files ===\n\n";
-    }
-
-    const double m = VEHICLE_MASS_KG;
-    const double m_eq = m * (1.0 + ROT_MASS_FRAC);
-
-    int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
-    int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-
-    vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
-    vector<vector<int>> cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
-
-    // Open output files
-    ofstream outSamples(OUT_SAMPLES_FILE);
-    ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
-    ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
-    ofstream outSlipDiffBins(OUT_FX_VS_SLIP_DIFF_FILE);
-    ofstream outSlipDiffCurrent(OUT_FX_VS_SLIP_DIFF_CURRENT);
-    ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
-    ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
-
-    outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_differential_kph,"
-               << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_road_N,Fx_est_N\n";
-
-    int totalWotAccepted = 0;
-
-    for (size_t fileIdx = 0; fileIdx < allFileData.size(); fileIdx++) {
-        FileData& fd = allFileData[fileIdx];
-        
         if (processAllFiles) {
-            cout << "Processing WOT from: " << fd.filename << "\n";
+            cout << "\n=== PHASE 2: Fitting combined coastdown from all files ===\n";
+            cout << "Total coastdown points collected: " << allFilesCoastV.size() << "\n";
         }
 
-        vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed;
-        vector<double> fileWotSlipDiff;
+        // Combine with existing stored data if available
+        vector<double> combinedCoastV = currentCar.coastdownSpeeds;
+        vector<double> combinedCoastF = currentCar.coastdownForces;
+        combinedCoastV.insert(combinedCoastV.end(), allFilesCoastV.begin(), allFilesCoastV.end());
+        combinedCoastF.insert(combinedCoastF.end(), allFilesCoastF.begin(), allFilesCoastF.end());
 
-        for (size_t i = 0; i < fd.t_s.size(); i++) {
-            double ax = fd.ax_mps2[i];
-            double v = 0, vF = 0, vR = 0;
-            double slipRel = NAN, slipDiff = NAN;
+        RoadLoadCoeff newCoeff, combinedCoeff;
+        bool hasNewCoastdown = (allFilesCoastV.size() >= 12);
 
-            // Calculate speeds and load transfer
-            double F_downforce = 0;
-            if (fd.hasWheelSpeeds) {
-                v = 0.5 * ((fd.wfl_rads[i] + fd.wfr_rads[i]) * R_EFF_B + 
-                           (fd.wrl_rads[i] + fd.wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH;
-            } else {
-                v = fd.gps_speed_kph[i];
-            }
-
-            F_downforce = calcDownforceTotal(v);
-            double F_down_front = F_downforce * (1.0 - AERO_DIST);
-            double F_down_rear = F_downforce * AERO_DIST;
-
-            double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
-                         - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
-            double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
-                         + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
-            fzF = max(0.0, fzF);
-            fzR = max(0.0, fzR);
-
-            double rf = calcEffectiveRadius(fzF * 0.5);
-            double rr_eff = calcEffectiveRadius(fzR * 0.5);
-
-            if (fd.hasWheelSpeeds) {
-                vF = 0.5 * (fd.wfl_rads[i] * rf + fd.wfr_rads[i] * rf) * MPS_TO_KPH;
-                vR = 0.5 * (fd.wrl_rads[i] * rr_eff + fd.wrr_rads[i] * rr_eff) * MPS_TO_KPH;
-                if (vF > EPS_SPEED_KPH) slipRel = (vR / vF) - 1.0;
-                slipDiff = vR - vF;
-            } else {
-                vF = v; vR = v;
-            }
-
-            double Froad;
+        if (hasNewCoastdown) {
+            bool newFitOK;
             if (USE_KNOWN_DRAG) {
-                Froad = A + B * vF + calcDragForce(vF);
+                newFitOK = fitRoadLoadAB(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B);
+                newCoeff.C = 0.0;
             } else {
-                Froad = A + B * vF + C * vF * vF;
+                newFitOK = fitRoadLoadABC(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B, newCoeff.C);
             }
-            double Fx = m_eq * ax + Froad;
+            newCoeff.numPoints = allFilesCoastV.size();
+            newCoeff.timestamp = getCurrentTimestamp();
 
-            // Write sample
-            string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
-            outSamples << shortFilename << "," << fd.t_s[i] << "," << fd.tps[i] << ","
-                       << (ax / G_MPS2) << "," << vF << "," << vR << ","
-                       << slipRel << "," << slipDiff << ","
-                       << fzF << "," << fzR << "," << rf << "," << rr_eff << ","
-                       << Froad << "," << Fx << "\n";
-
-            // WOT filtering
-            if (fd.tps[i] < TPS_WOT_MIN) continue;
-            if (vF < MIN_SPEED_FOR_FX) continue;
-            if (!isfinite(Fx)) continue;
-
-            bool acceptWOT = true;
-            if (USE_GEAR_CHANGE_FILTER_WOT && fd.hasGear) {
-                if ((fd.t_s[i] - fd.lastGearChangeTime[i]) <= WOT_GEAR_CHANGE_REJECT_TIME) {
-                    acceptWOT = false;
-                }
-                if (fd.hasGearChangeTime && fd.gearChangeTime[i] > 0.1) {
-                    acceptWOT = false;
-                }
+            if (newFitOK) {
+                cout << "New fit from " << (processAllFiles ? "all files" : "file") << ": F = " 
+                     << newCoeff.A << " + " << newCoeff.B << "*v + " << newCoeff.C << "*v^2\n";
             }
 
-            if (acceptWOT && isfinite(slipRel)) {
-                fileWotSlipRel.push_back(slipRel);
-                fileWotFx.push_back(Fx);
-                fileWotSpeed.push_back(vF);
-                totalWotAccepted++;
+            if (!isNewCar && currentCar.roadLoad.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
+                bool combinedFitOK;
+                if (USE_KNOWN_DRAG) {
+                    combinedFitOK = fitRoadLoadAB(combinedCoastV, combinedCoastF, combinedCoeff.A, combinedCoeff.B);
+                    combinedCoeff.C = 0.0;
+                } else {
+                    combinedFitOK = fitRoadLoadABC(combinedCoastV, combinedCoastF, 
+                                                  combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
+                }
+                combinedCoeff.numPoints = combinedCoastV.size();
+                combinedCoeff.timestamp = getCurrentTimestamp();
 
-                // Add to combined 2D grid
-                if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
-                    slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
-                    int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
-                    int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-                    if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
-                        sumFxCombined[vb][sb] += Fx;
-                        cntFxCombined[vb][sb] += 1;
-                    }
+                if (combinedFitOK) {
+                    cout << "Combined fit (" << combinedCoastV.size() << " points): F = "
+                         << combinedCoeff.A << " + " << combinedCoeff.B << "*v + "
+                         << combinedCoeff.C << "*v^2\n";
+                }
+
+                writeCoastdownComparison(currentCar.roadLoad, newCoeff, combinedCoeff);
+
+                cout << "\nWhich road load should be saved?\n";
+                cout << "1 - Keep OLD fit\n";
+                cout << "2 - Use NEW fit only\n";
+                cout << "3 - Use COMBINED fit (recommended)\n";
+                cout << "Choice: ";
+                int fitChoice;
+                cin >> fitChoice;
+                cin.ignore();
+
+                if (fitChoice == 2) {
+                    A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
+                    currentCar.roadLoad = newCoeff;
+                    currentCar.coastdownSpeeds = allFilesCoastV;
+                    currentCar.coastdownForces = allFilesCoastF;
+                } else if (fitChoice == 3 && combinedFitOK) {
+                    A = combinedCoeff.A; B = combinedCoeff.B; C = combinedCoeff.C;
+                    currentCar.roadLoad = combinedCoeff;
+                    currentCar.coastdownSpeeds = combinedCoastV;
+                    currentCar.coastdownForces = combinedCoastF;
+                }
+            } else {
+                if (newFitOK) {
+                    A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
+                    currentCar.roadLoad = newCoeff;
+                    currentCar.coastdownSpeeds = allFilesCoastV;
+                    currentCar.coastdownForces = allFilesCoastF;
                 }
             }
-
-            if (acceptWOT && isfinite(slipDiff)) {
-                fileWotSlipDiff.push_back(slipDiff);
+        } else {
+            if (isNewCar || currentCar.roadLoad.numPoints == 0) {
+                cout << "WARNING: Not enough coastdown data. Using A=B=C=0.\n";
+                A = B = C = 0;
+            } else {
+                cout << "Using stored road load coefficients.\n";
             }
         }
 
-        // Merge into car data
-        mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed);
-        
-        // Create aligned diff data for merge
-        vector<double> alignedDiffFx(fileWotSlipDiff.size());
-        vector<double> alignedDiffSpeed(fileWotSlipDiff.size());
-        size_t diffIdx = 0;
-        for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
-            if (fd.tps[i] >= TPS_WOT_MIN) {
-                double vF = fd.hasWheelSpeeds ? 
-                    0.5 * (fd.wfl_rads[i] * R_EFF_B + fd.wfr_rads[i] * R_EFF_B) * MPS_TO_KPH :
-                    fd.gps_speed_kph[i];
-                if (vF >= MIN_SPEED_FOR_FX) {
-                    double Froad = A + B * vF + C * vF * vF;
-                    double Fx = m_eq * fd.ax_mps2[i] + Froad;
-                    if (isfinite(Fx)) {
-                        alignedDiffFx[diffIdx] = Fx;
-                        alignedDiffSpeed[diffIdx] = vF;
-                        diffIdx++;
-                    }
-                }
-            }
+        cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n\n";
         }
-        mergeSlipDiffData(currentCar, fileWotSlipDiff, alignedDiffFx, alignedDiffSpeed);
+        // =========================
+        // PHASE 3: PROCESS WOT DATA (using combined coastdown fit)
+        // =========================
 
         if (processAllFiles) {
-            cout << "  -> " << fileWotSlipRel.size() << " WOT samples\n";
+            cout << "=== PHASE 3: Processing WOT data from all files ===\n\n";
         }
+
+        const double m = VEHICLE_MASS_KG;
+        const double m_eq = m * (1.0 + ROT_MASS_FRAC);
+
+        int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
+        int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+
+        vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
+        vector<vector<int>> cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
+
+        // Open output files
+        ofstream outSamples(OUT_SAMPLES_FILE);
+        ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
+        ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
+        ofstream outSlipDiffBins(OUT_FX_VS_SLIP_DIFF_FILE);
+        ofstream outSlipDiffCurrent(OUT_FX_VS_SLIP_DIFF_CURRENT);
+        ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
+        ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
+
+        outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_differential_kph,"
+                   << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_road_N,Fx_est_N\n";
+
+        int totalWotAccepted = 0;
+
+        for (size_t fileIdx = 0; fileIdx < allFileData.size(); fileIdx++) {
+            FileData& fd = allFileData[fileIdx];
+            
+            if (processAllFiles) {
+                cout << "Processing WOT from: " << fd.filename << "\n";
+            }
+
+            vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed;
+            vector<double> fileWotSlipDiff;
+
+            for (size_t i = 0; i < fd.t_s.size(); i++) {
+                double ax = fd.ax_mps2[i];
+                double v = 0, vF = 0, vR = 0;
+                double slipRel = NAN, slipDiff = NAN;
+
+                // Calculate speeds and load transfer
+                double F_downforce = 0;
+                if (fd.hasWheelSpeeds) {
+                    v = 0.5 * ((fd.wfl_rads[i] + fd.wfr_rads[i]) * R_EFF_B + 
+                               (fd.wrl_rads[i] + fd.wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH;
+                } else {
+                    v = fd.gps_speed_kph[i];
+                }
+
+                F_downforce = calcDownforceTotal(v);
+                double F_down_front = F_downforce * (1.0 - AERO_DIST);
+                double F_down_rear = F_downforce * AERO_DIST;
+
+                double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
+                         - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
+                double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
+                         + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
+                fzF = max(0.0, fzF);
+                fzR = max(0.0, fzR);
+
+                double rf = calcEffectiveRadius(fzF * 0.5);
+                double rr_eff = calcEffectiveRadius(fzR * 0.5);
+
+                if (fd.hasWheelSpeeds) {
+                    vF = 0.5 * (fd.wfl_rads[i] * rf + fd.wfr_rads[i] * rf) * MPS_TO_KPH;
+                    vR = 0.5 * (fd.wrl_rads[i] * rr_eff + fd.wrr_rads[i] * rr_eff) * MPS_TO_KPH;
+                    if (vF > EPS_SPEED_KPH) slipRel = (vR / vF) - 1.0;
+                    slipDiff = vR - vF;
+                } else {
+                    vF = v; vR = v;
+                }
+
+                double Froad;
+                if (USE_KNOWN_DRAG) {
+                    Froad = A + B * vF + calcDragForce(vF);
+                } else {
+                    Froad = A + B * vF + C * vF * vF;
+                }
+                double Fx = m_eq * ax + Froad;
+
+                // Write sample
+                string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
+                outSamples << shortFilename << "," << fd.t_s[i] << "," << fd.tps[i] << ","
+                           << (ax / G_MPS2) << "," << vF << "," << vR << ","
+                           << slipRel << "," << slipDiff << ","
+                           << fzF << "," << fzR << "," << rf << "," << rr_eff << ","
+                           << Froad << "," << Fx << "\n";
+
+                // WOT filtering
+                if (fd.tps[i] < TPS_WOT_MIN) continue;
+                if (vF < MIN_SPEED_FOR_FX) continue;
+                if (!isfinite(Fx)) continue;
+
+                bool acceptWOT = true;
+                if (USE_GEAR_CHANGE_FILTER_WOT && fd.hasGear) {
+                    if ((fd.t_s[i] - fd.lastGearChangeTime[i]) <= WOT_GEAR_CHANGE_REJECT_TIME) {
+                        acceptWOT = false;
+                    }
+                    if (fd.hasGearChangeTime && fd.gearChangeTime[i] > 0.1) {
+                        acceptWOT = false;
+                    }
+                }
+
+                if (acceptWOT && isfinite(slipRel)) {
+                    fileWotSlipRel.push_back(slipRel);
+                    fileWotFx.push_back(Fx);
+                    fileWotSpeed.push_back(vF);
+                    totalWotAccepted++;
+
+                    // Add to combined 2D grid
+                    if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
+                        slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
+                        int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
+                        int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                        if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+                            sumFxCombined[vb][sb] += Fx;
+                            cntFxCombined[vb][sb] += 1;
+                        }
+                    }
+                }
+
+                if (acceptWOT && isfinite(slipDiff)) {
+                    fileWotSlipDiff.push_back(slipDiff);
+                }
+            }
+
+            // Merge into car data
+            mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed);
+            
+            // Create aligned diff data for merge
+            vector<double> alignedDiffFx(fileWotSlipDiff.size());
+            vector<double> alignedDiffSpeed(fileWotSlipDiff.size());
+            size_t diffIdx = 0;
+            for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
+                if (fd.tps[i] >= TPS_WOT_MIN) {
+                    double vF = fd.hasWheelSpeeds ? 
+                        0.5 * (fd.wfl_rads[i] * R_EFF_B + fd.wfr_rads[i] * R_EFF_B) * MPS_TO_KPH :
+                        fd.gps_speed_kph[i];
+                    if (vF >= MIN_SPEED_FOR_FX) {
+                        double Froad = A + B * vF + C * vF * vF;
+                        double Fx = m_eq * fd.ax_mps2[i] + Froad;
+                        if (isfinite(Fx)) {
+                            alignedDiffFx[diffIdx] = Fx;
+                            alignedDiffSpeed[diffIdx] = vF;
+                            diffIdx++;
+                        }
+                    }
+                }
+            }
+            mergeSlipDiffData(currentCar, fileWotSlipDiff, alignedDiffFx, alignedDiffSpeed);
+
+            if (processAllFiles) {
+                cout << "  -> " << fileWotSlipRel.size() << " WOT samples\n";
+            }
     }
 
     cout << "\nTotal WOT samples accepted: " << totalWotAccepted << "\n";
