@@ -43,7 +43,6 @@ namespace fs = std::filesystem;
 #define PREDEFINED_ROAD_LOAD_B    10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
 #define PREDEFINED_ROAD_LOAD_C    -0.050086    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
 
-
 // Unit conversion
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
@@ -83,6 +82,12 @@ namespace fs = std::filesystem;
 #define COASTDOWN_WEIGHT_DECEL        0.3     // Weight for deceleration consistency
 #define COASTDOWN_WEIGHT_RPM          0.3     // Weight for RPM (lower = better)
 #define COASTDOWN_MIN_SCORE           0.5     // Minimum weighted score to accept point
+
+// OPTIONAL: Input data interpolation (0 = disabled, 1 = enabled)
+#define USE_DATA_INTERPOLATION        1          // 1 = interpolate input data to uniform sample rate
+#define AUTO_DETECT_SAMPLE_RATE       1          // 1 = auto-detect sample rate from input data, 0 = use defined below
+#define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
+#define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
 
 // OPTIONAL: Gear change filtering for WOT (0 = disabled, 1 = enabled)
 #define USE_GEAR_CHANGE_FILTER_WOT 1
@@ -732,6 +737,189 @@ void mergeSlipDiffData(CarData& existingCar,
                                              newSpeed.begin(), newSpeed.end());
 }
 
+// Add this interpolation helper function before the FileData struct (around line 720)
+
+// =========================
+// Data Interpolation Helper
+// =========================
+
+struct InterpolatedData {
+    vector<double> t_s;
+    vector<double> ax_mps2;
+    vector<double> tps;
+    vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
+    vector<double> gps_speed_kph;
+    vector<int> gear;
+    vector<double> rpm;
+    vector<double> gearChangeTime;
+};
+
+// Linear interpolation helper
+static inline double lerp(double a, double b, double t) {
+    return a + t * (b - a);
+}
+
+// Find index for interpolation (binary search)
+static size_t findIntervalIndex(const vector<double>& times, double t) {
+    if (t <= times.front()) return 0;
+    if (t >= times.back()) return times.size() - 2;
+
+    size_t lo = 0, hi = times.size() - 1;
+    while (hi - lo > 1) {
+        size_t mid = (lo + hi) / 2;
+        if (times[mid] <= t) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+// Interpolate a double vector
+static vector<double> interpolateVector(const vector<double>& srcTimes, const vector<double>& srcValues,
+    const vector<double>& dstTimes, bool useLinear = true) {
+    vector<double> result(dstTimes.size());
+
+    for (size_t i = 0; i < dstTimes.size(); i++) {
+        double t = dstTimes[i];
+
+        if (t <= srcTimes.front()) {
+            result[i] = srcValues.front();
+        }
+        else if (t >= srcTimes.back()) {
+            result[i] = srcValues.back();
+        }
+        else {
+            size_t idx = findIntervalIndex(srcTimes, t);
+
+            if (useLinear && INTERPOLATION_METHOD_LINEAR) {
+                double t0 = srcTimes[idx];
+                double t1 = srcTimes[idx + 1];
+                double frac = (t - t0) / (t1 - t0);
+                result[i] = ::lerp(srcValues[idx], srcValues[idx + 1], frac);
+            }
+            else {
+                // Nearest neighbor
+                double dt0 = t - srcTimes[idx];
+                double dt1 = srcTimes[idx + 1] - t;
+                result[i] = (dt0 <= dt1) ? srcValues[idx] : srcValues[idx + 1];
+            }
+        }
+    }
+
+    return result;
+}
+
+// Interpolate an integer vector (always nearest neighbor)
+static vector<int> interpolateVectorInt(const vector<double>& srcTimes, const vector<int>& srcValues,
+    const vector<double>& dstTimes) {
+    vector<int> result(dstTimes.size());
+
+    for (size_t i = 0; i < dstTimes.size(); i++) {
+        double t = dstTimes[i];
+
+        if (t <= srcTimes.front()) {
+            result[i] = srcValues.front();
+        }
+        else if (t >= srcTimes.back()) {
+            result[i] = srcValues.back();
+        }
+        else {
+            size_t idx = findIntervalIndex(srcTimes, t);
+            double dt0 = t - srcTimes[idx];
+            double dt1 = srcTimes[idx + 1] - t;
+            result[i] = (dt0 <= dt1) ? srcValues[idx] : srcValues[idx + 1];
+        }
+    }
+
+    return result;
+}
+
+// Main interpolation function - resamples all data to uniform time step based on median input delta
+static void interpolateFileData(vector<double>& t_s, vector<double>& ax_mps2, vector<double>& tps,
+    vector<double>& wfl_kph, vector<double>& wfr_kph,
+    vector<double>& wrl_kph, vector<double>& wrr_kph,
+    vector<double>& gps_speed_kph, vector<int>& gear,
+    vector<double>& rpm, vector<double>& gearChangeTime,
+    bool hasWheelSpeeds, bool hasGear, bool hasRPM, bool hasGearChangeTime) {
+
+    if (t_s.size() < 2) return;
+
+    double tStart = t_s.front();
+    double tEnd = t_s.back();
+    
+    // Calculate dt from median time increment in input data
+    double dt;
+    if (!AUTO_DETECT_SAMPLE_RATE) {
+        // Use explicit sample rate if specified
+        dt = 1.0 / INTERPOLATION_SAMPLE_RATE_HZ;
+    } else {
+        // Calculate median time delta from input data (already in seconds)
+        vector<double> deltas;
+        for (size_t i = 1; i < t_s.size(); i++) {
+            double delta = t_s[i] - t_s[i - 1];
+            if (delta > 0) deltas.push_back(delta);
+        }
+        if (deltas.empty()) return;
+        
+        sort(deltas.begin(), deltas.end());
+        dt = deltas[deltas.size() / 2];  // Median delta
+    }
+
+    // Generate uniform time grid
+    vector<double> newTimes;
+    for (double t = tStart; t <= tEnd; t += dt) {
+        newTimes.push_back(t);
+    }
+
+    if (newTimes.empty()) return;
+
+    // Store original times for interpolation
+    vector<double> origTimes = t_s;
+
+    // Interpolate all vectors
+    vector<double> new_ax = interpolateVector(origTimes, ax_mps2, newTimes);
+    vector<double> new_tps = interpolateVector(origTimes, tps, newTimes);
+
+    vector<double> new_wfl, new_wfr, new_wrl, new_wrr;
+    vector<double> new_gps;
+
+    if (hasWheelSpeeds) {
+        new_wfl = interpolateVector(origTimes, wfl_kph, newTimes);
+        new_wfr = interpolateVector(origTimes, wfr_kph, newTimes);
+        new_wrl = interpolateVector(origTimes, wrl_kph, newTimes);
+        new_wrr = interpolateVector(origTimes, wrr_kph, newTimes);
+        new_gps.resize(newTimes.size(), 0);
+    }
+    else {
+        new_gps = interpolateVector(origTimes, gps_speed_kph, newTimes);
+        new_wfl.resize(newTimes.size(), 0);
+        new_wfr.resize(newTimes.size(), 0);
+        new_wrl.resize(newTimes.size(), 0);
+        new_wrr.resize(newTimes.size(), 0);
+    }
+
+    vector<int> new_gear = hasGear ?
+        interpolateVectorInt(origTimes, gear, newTimes) : vector<int>(newTimes.size(), -1);
+
+    vector<double> new_rpm = hasRPM ?
+        interpolateVector(origTimes, rpm, newTimes) : vector<double>(newTimes.size(), 0);
+
+    vector<double> new_gct = hasGearChangeTime ?
+        interpolateVector(origTimes, gearChangeTime, newTimes) : vector<double>(newTimes.size(), 0);
+
+    // Replace original data with interpolated data
+    t_s = newTimes;
+    ax_mps2 = new_ax;
+    tps = new_tps;
+    wfl_kph = new_wfl;
+    wfr_kph = new_wfr;
+    wrl_kph = new_wrl;
+    wrr_kph = new_wrr;
+    gps_speed_kph = new_gps;
+    gear = new_gear;
+    rpm = new_rpm;
+    gearChangeTime = new_gct;
+}
+
 // =========================
 // ASCII Plot Helper
 // =========================
@@ -1336,7 +1524,7 @@ int main() {
     struct FileData {
         string filename;
         vector<double> t_s, ax_mps2, tps;
-        vector<double> wfl_rads, wfr_rads, wrl_rads, wrr_rads;
+        vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
         vector<double> gps_speed_kph;
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
@@ -1458,11 +1646,12 @@ int main() {
             double ax = axVal;
             if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
 
-            auto toRads = [](double s) -> double {
+            // Convert input speeds to km/h (store original linear speeds)
+            auto toKph = [](double s) -> double {
                 if (SPEED_INPUT_IS_KPH) {
-                    return (s * KPH_TO_MPS) / R_EFF_B;
+                    return s;  // already in km/h
                 }
-                return s / R_EFF_B;
+                return s * MPS_TO_KPH;  // convert m/s to km/h
             };
 
             fd.t_s.push_back(tsec);
@@ -1470,16 +1659,16 @@ int main() {
             fd.tps.push_back(tp);
             
             if (hasWheelSpeeds) {
-                fd.wfl_rads.push_back(toRads(fl));
-                fd.wfr_rads.push_back(toRads(fr));
-                fd.wrl_rads.push_back(toRads(rl));
-                fd.wrr_rads.push_back(toRads(rr));
+                fd.wfl_kph.push_back(toKph(fl));
+                fd.wfr_kph.push_back(toKph(fr));
+                fd.wrl_kph.push_back(toKph(rl));
+                fd.wrr_kph.push_back(toKph(rr));
                 fd.gps_speed_kph.push_back(0);
             } else {
-                fd.wfl_rads.push_back(0);
-                fd.wfr_rads.push_back(0);
-                fd.wrl_rads.push_back(0);
-                fd.wrr_rads.push_back(0);
+                fd.wfl_kph.push_back(0);
+                fd.wfr_kph.push_back(0);
+                fd.wrl_kph.push_back(0);
+                fd.wrr_kph.push_back(0);
                 fd.gps_speed_kph.push_back(gpsSpeed);
             }
             
@@ -1505,6 +1694,24 @@ int main() {
             }
         }
         in.close();
+
+        // Apply optional data interpolation
+        if (USE_DATA_INTERPOLATION && fd.t_s.size() >= 2) {
+            size_t origSize = fd.t_s.size();
+            
+            interpolateFileData(fd.t_s, fd.ax_mps2, fd.tps,
+                               fd.wfl_kph, fd.wfr_kph, fd.wrl_kph, fd.wrr_kph,
+                               fd.gps_speed_kph, fd.gear, fd.rpm, fd.gearChangeTime,
+                               fd.hasWheelSpeeds, fd.hasGear, fd.hasRPM, fd.hasGearChangeTime);
+            
+            if (processAllFiles) {
+                cout << "  -> Interpolated: " << origSize << " -> " << fd.t_s.size() 
+                     << " samples (" << INTERPOLATION_SAMPLE_RATE_HZ << " Hz)\n";
+            } else {
+                cout << "Data interpolated: " << origSize << " -> " << fd.t_s.size() 
+                     << " samples at " << INTERPOLATION_SAMPLE_RATE_HZ << " Hz\n";
+            }
+        }
 
         fd.validSamples = (int)fd.t_s.size();
         
@@ -1536,8 +1743,8 @@ int main() {
             double v = 0;
             
             if (fd.hasWheelSpeeds) {
-                v = 0.5 * ((fd.wfl_rads[i] + fd.wfr_rads[i]) * R_EFF_B + 
-                           (fd.wrl_rads[i] + fd.wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH;
+                // Vehicle speed = mean of front wheel speeds (non-driven, more reliable)
+                v = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);
             } else {
                 v = fd.gps_speed_kph[i];
             }
@@ -1764,16 +1971,29 @@ int main() {
                 double v = 0, vF = 0, vR = 0;
                 double slipRel = NAN, slipDiff = NAN;
 
-                // Calculate speeds and load transfer
-                double F_downforce = 0;
+                // Calculate speeds from wheel speed inputs
                 if (fd.hasWheelSpeeds) {
-                    v = 0.5 * ((fd.wfl_rads[i] + fd.wfr_rads[i]) * R_EFF_B + 
-                               (fd.wrl_rads[i] + fd.wrr_rads[i]) * R_EFF_B) * MPS_TO_KPH;
+                    // Use original wheel speeds directly (km/h)
+                    vF = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);  // front axle mean
+                    vR = 0.5 * (fd.wrl_kph[i] + fd.wrr_kph[i]);  // rear axle mean
+                    
+                    // Vehicle speed for aero = front wheels (non-driven)
+                    v = vF;
+                    
+                    // Slip ratio = (v_rear / v_front) - 1, directly from original speeds
+                    if (vF > EPS_SPEED_KPH) {
+                        slipRel = (vR / vF) - 1.0;
+                    }
+                    slipDiff = vR - vF;
                 } else {
                     v = fd.gps_speed_kph[i];
+                    vF = v;
+                    vR = v;
+                    // No slip calculation possible without wheel speeds
                 }
 
-                F_downforce = calcDownforceTotal(v);
+                // Calculate load transfer with downforce
+                double F_downforce = calcDownforceTotal(v);
                 double F_down_front = F_downforce * (1.0 - AERO_DIST);
                 double F_down_rear = F_downforce * AERO_DIST;
 
@@ -1786,15 +2006,6 @@ int main() {
 
                 double rf = calcEffectiveRadius(fzF * 0.5);
                 double rr_eff = calcEffectiveRadius(fzR * 0.5);
-
-                if (fd.hasWheelSpeeds) {
-                    vF = 0.5 * (fd.wfl_rads[i] * rf + fd.wfr_rads[i] * rf) * MPS_TO_KPH;
-                    vR = 0.5 * (fd.wrl_rads[i] * rr_eff + fd.wrr_rads[i] * rr_eff) * MPS_TO_KPH;
-                    if (vF > EPS_SPEED_KPH) slipRel = (vR / vF) - 1.0;
-                    slipDiff = vR - vF;
-                } else {
-                    vF = v; vR = v;
-                }
 
                 double Froad;
                 if (USE_KNOWN_DRAG) {
@@ -1860,7 +2071,7 @@ int main() {
             for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
                 if (fd.tps[i] >= TPS_WOT_MIN) {
                     double vF = fd.hasWheelSpeeds ? 
-                        0.5 * (fd.wfl_rads[i] * R_EFF_B + fd.wfr_rads[i] * R_EFF_B) * MPS_TO_KPH :
+                        0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]) :  // bezpośrednio km/h
                         fd.gps_speed_kph[i];
                     if (vF >= MIN_SPEED_FOR_FX) {
                         double Froad = A + B * vF + C * vF * vF;
