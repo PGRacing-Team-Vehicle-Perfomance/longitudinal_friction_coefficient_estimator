@@ -917,91 +917,144 @@ static vector<int> interpolateVectorInt(const vector<double>& srcTimes, const ve
     return result;
 }
 
-// Main interpolation function - resamples all data to uniform time step based on median input delta
-static void interpolateFileData(vector<double>& t_s, vector<double>& ax_mps2, vector<double>& tps,
-    vector<double>& wfl_kph, vector<double>& wfr_kph,
-    vector<double>& wrl_kph, vector<double>& wrr_kph,
-    vector<double>& gps_speed_kph, vector<int>& gear,
-    vector<double>& rpm, vector<double>& gearChangeTime,
-    bool hasWheelSpeeds, bool hasGear, bool hasRPM, bool hasGearChangeTime) {
+// =========================
+// Sparse Data Channel Structure (NEW)
+// =========================
 
-    if (t_s.size() < 2) return;
-
-    double tStart = t_s.front();
-    double tEnd = t_s.back();
+struct SparseChannel {
+    vector<double> times;
+    vector<double> values;
     
-    // Calculate dt from median time increment in input data
-    double dt;
-    if (!AUTO_DETECT_SAMPLE_RATE) {
-        // Use explicit sample rate if specified
-        dt = 1.0 / INTERPOLATION_SAMPLE_RATE_HZ;
-    } else {
-        // Calculate median time delta from input data (already in seconds)
-        vector<double> deltas;
-        for (size_t i = 1; i < t_s.size(); i++) {
-            double delta = t_s[i] - t_s[i - 1];
-            if (delta > 0) deltas.push_back(delta);
-        }
-        if (deltas.empty()) return;
+    void addSample(double t, double v) {
+        times.push_back(t);
+        values.push_back(v);
+    }
+    
+    bool empty() const { return times.empty(); }
+    
+    double getFirst() const { return values.empty() ? 0.0 : values.front(); }
+};
+
+struct SparseChannelInt {
+    vector<double> times;
+    vector<int> values;
+    
+    void addSample(double t, int v) {
+        times.push_back(t);
+        values.push_back(v);
+    }
+    
+    bool empty() const { return times.empty(); }
+    
+    int getFirst() const { return values.empty() ? 0 : values.front(); }
+};
+
+// =========================
+// Sparse-aware Interpolation (NEW)
+// =========================
+
+// Interpolate a sparse channel to uniform time grid
+static vector<double> interpolateSparseChannel(const SparseChannel& sparse, 
+                                                const vector<double>& targetTimes,
+                                                double defaultValue = 0.0) {
+    vector<double> result(targetTimes.size(), defaultValue);
+    
+    if (sparse.empty()) {
+        return result;
+    }
+    
+    // If only one sample, fill all with that value
+    if (sparse.times.size() == 1) {
+        fill(result.begin(), result.end(), sparse.values[0]);
+        return result;
+    }
+    
+    size_t srcIdx = 0;
+    double lastValue = sparse.values[0];
+    
+    for (size_t i = 0; i < targetTimes.size(); i++) {
+        double t = targetTimes[i];
         
-        sort(deltas.begin(), deltas.end());
-        dt = deltas[deltas.size() / 2];  // Median delta
+        // Advance source index to find surrounding samples
+        while (srcIdx < sparse.times.size() - 1 && sparse.times[srcIdx + 1] <= t) {
+            srcIdx++;
+            lastValue = sparse.values[srcIdx];
+        }
+        
+        if (t <= sparse.times.front()) {
+            // Before first sample - use first value
+            result[i] = sparse.values.front();
+        }
+        else if (t >= sparse.times.back()) {
+            // After last sample - use last value
+            result[i] = sparse.values.back();
+        }
+        else if (srcIdx < sparse.times.size() - 1) {
+            // Between samples - interpolate or use last value
+            double t0 = sparse.times[srcIdx];
+            double t1 = sparse.times[srcIdx + 1];
+            double v0 = sparse.values[srcIdx];
+            double v1 = sparse.values[srcIdx + 1];
+            
+            if (INTERPOLATION_METHOD_LINEAR) {
+                double frac = (t - t0) / (t1 - t0);
+                result[i] = v0 + frac * (v1 - v0);
+            } else {
+                // Nearest neighbor / sample-and-hold
+                result[i] = v0;
+            }
+        }
+        else {
+            result[i] = lastValue;
+        }
     }
+    
+    return result;
+}
 
-    // Generate uniform time grid
-    vector<double> newTimes;
+// Interpolate a sparse integer channel (always nearest/hold, no linear interp)
+static vector<int> interpolateSparseChannelInt(const SparseChannelInt& sparse,
+                                                const vector<double>& targetTimes,
+                                                int defaultValue = 0) {
+    vector<int> result(targetTimes.size(), defaultValue);
+    
+    if (sparse.empty()) {
+        return result;
+    }
+    
+    size_t srcIdx = 0;
+    int lastValue = sparse.values[0];
+    
+    for (size_t i = 0; i < targetTimes.size(); i++) {
+        double t = targetTimes[i];
+        
+        while (srcIdx < sparse.times.size() - 1 && sparse.times[srcIdx + 1] <= t) {
+            srcIdx++;
+            lastValue = sparse.values[srcIdx];
+        }
+        
+        if (t <= sparse.times.front()) {
+            result[i] = sparse.values.front();
+        }
+        else if (t >= sparse.times.back()) {
+            result[i] = sparse.values.back();
+        }
+        else {
+            result[i] = lastValue;  // Sample-and-hold for integers
+        }
+    }
+    
+    return result;
+}
+
+// Generate uniform time grid from sparse data
+static vector<double> generateUniformTimeGrid(double tStart, double tEnd, double sampleRateHz) {
+    vector<double> times;
+    double dt = 1.0 / sampleRateHz;
     for (double t = tStart; t <= tEnd; t += dt) {
-        newTimes.push_back(t);
+        times.push_back(t);
     }
-
-    if (newTimes.empty()) return;
-
-    // Store original times for interpolation
-    vector<double> origTimes = t_s;
-
-    // Interpolate all vectors
-    vector<double> new_ax = interpolateVector(origTimes, ax_mps2, newTimes);
-    vector<double> new_tps = interpolateVector(origTimes, tps, newTimes);
-
-    vector<double> new_wfl, new_wfr, new_wrl, new_wrr;
-    vector<double> new_gps;
-
-    if (hasWheelSpeeds) {
-        new_wfl = interpolateVector(origTimes, wfl_kph, newTimes);
-        new_wfr = interpolateVector(origTimes, wfr_kph, newTimes);
-        new_wrl = interpolateVector(origTimes, wrl_kph, newTimes);
-        new_wrr = interpolateVector(origTimes, wrr_kph, newTimes);
-        new_gps.resize(newTimes.size(), 0);
-    }
-    else {
-        new_gps = interpolateVector(origTimes, gps_speed_kph, newTimes);
-        new_wfl.resize(newTimes.size(), 0);
-        new_wfr.resize(newTimes.size(), 0);
-        new_wrl.resize(newTimes.size(), 0);
-        new_wrr.resize(newTimes.size(), 0);
-    }
-
-    vector<int> new_gear = hasGear ? 
-        interpolateVectorInt(origTimes, gear, newTimes) : vector<int>(newTimes.size(), -1);
-
-    vector<double> new_rpm = hasRPM ? 
-        interpolateVector(origTimes, rpm, newTimes) : vector<double>(newTimes.size(), 0);
-
-    vector<double> new_gct = hasGearChangeTime ? 
-        interpolateVector(origTimes, gearChangeTime, newTimes) : vector<double>(newTimes.size(), 0);
-
-    // Replace original data with interpolated data
-    t_s = newTimes;
-    ax_mps2 = new_ax;
-    tps = new_tps;
-    wfl_kph = new_wfl;
-    wfr_kph = new_wfr;
-    wrl_kph = new_wrl;
-    wrr_kph = new_wrr;
-    gps_speed_kph = new_gps;
-    gear = new_gear;
-    rpm = new_rpm;
-    gearChangeTime = new_gct;
+    return times;
 }
 
 // =========================
@@ -1689,164 +1742,206 @@ int main() {
             continue;
         }
 
-        // Read data from file
-        FileData fd;
-        fd.filename = selectedFile;
-        fd.hasWheelSpeeds = hasWheelSpeeds;
-        fd.hasGear = hasGear;
-        fd.hasRPM = hasRPM;
-        fd.hasGearChangeTime = hasGearChangeTime;
-
+        // =========================
+        // Read SPARSE data from file - each channel separately
+        // =========================
+        
+        SparseChannel sparseAx, sparseFL, sparseFR, sparseRL, sparseRR;
+        SparseChannel sparseGpsSpeed, sparseTps, sparseRpm, sparseGct;
+        SparseChannelInt sparseGear;
+        
         double t0_ms = 0.0;
         bool haveT0 = false;
+        double tMin = 1e30, tMax = -1e30;
 
         while (getline(in, line)) {
             if (line.empty()) continue;
             
             vector<string> row = parseCSVLine(line);
             
-            bool rowComplete = (cTime < (int)row.size() && cAx < (int)row.size() && cTPS < (int)row.size());
-            if (hasWheelSpeeds) {
-                rowComplete = rowComplete && (cFL < (int)row.size() && cFR < (int)row.size() && 
-                                             cRL < (int)row.size() && cRR < (int)row.size());
-            } else {
-                rowComplete = rowComplete && (cGPSSpeed < (int)row.size());
-            }
-            if (!rowComplete) continue;
+            // Time column is required
+            if (cTime < 0 || cTime >= (int)row.size()) continue;
 
-            double timeVal = 0, axVal = 0, fl = 0, fr = 0, rl = 0, rr = 0, gpsSpeed = 0, tp = 0;
-            
+            double timeVal = 0;
             if (!toDouble(row[cTime], timeVal)) continue;
-            if (!toDouble(row[cAx], axVal)) continue;
-            
-            if (hasWheelSpeeds) {
-                if (!toDouble(row[cFL], fl)) continue;
-                if (!toDouble(row[cFR], fr)) continue;
-                if (!toDouble(row[cRL], rl)) continue;
-                if (!toDouble(row[cRR], rr)) continue;
-            } else {
-                if (!toDouble(row[cGPSSpeed], gpsSpeed)) continue;
-            }
-            
-            if (!toDouble(row[cTPS], tp)) continue;
 
             if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
-
             double tsec = (timeVal - t0_ms) / 1000.0;
-            double ax = axVal;
-            if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
+            
+            tMin = min(tMin, tsec);
+            tMax = max(tMax, tsec);
 
-            // Convert input speeds to km/h (store original linear speeds)
-            auto toKph = [](double s) -> double {
-                if (SPEED_INPUT_IS_KPH) {
-                    return s;  // already in km/h
-                }
-                return s * MPS_TO_KPH;  // convert m/s to km/h
-            };
-
-            fd.t_s.push_back(tsec);
-            fd.ax_mps2.push_back(ax);
-            fd.tps.push_back(tp);
+            // Read each channel ONLY if value exists (sparse-aware)
+            double tmp;
+            
+            if (cAx >= 0 && cAx < (int)row.size() && toDouble(row[cAx], tmp)) {
+                double ax = tmp;
+                if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
+                sparseAx.addSample(tsec, ax);
+            }
+            
+            if (cTPS >= 0 && cTPS < (int)row.size() && toDouble(row[cTPS], tmp)) {
+                sparseTps.addSample(tsec, tmp);
+            }
             
             if (hasWheelSpeeds) {
-                fd.wfl_kph.push_back(toKph(fl));
-                fd.wfr_kph.push_back(toKph(fr));
-                fd.wrl_kph.push_back(toKph(rl));
-                fd.wrr_kph.push_back(toKph(rr));
-                fd.gps_speed_kph.push_back(0);
-            } else {
-                fd.wfl_kph.push_back(0);
-                fd.wfr_kph.push_back(0);
-                fd.wrl_kph.push_back(0);
-                fd.wrr_kph.push_back(0);
-                fd.gps_speed_kph.push_back(gpsSpeed);
+                auto toKph = [](double s) -> double {
+                    return SPEED_INPUT_IS_KPH ? s : s * MPS_TO_KPH;
+                };
+                
+                if (cFL >= 0 && cFL < (int)row.size() && toDouble(row[cFL], tmp)) {
+                    sparseFL.addSample(tsec, toKph(tmp));
+                }
+                if (cFR >= 0 && cFR < (int)row.size() && toDouble(row[cFR], tmp)) {
+                    sparseFR.addSample(tsec, toKph(tmp));
+                }
+                if (cRL >= 0 && cRL < (int)row.size() && toDouble(row[cRL], tmp)) {
+                    sparseRL.addSample(tsec, toKph(tmp));
+                }
+                if (cRR >= 0 && cRR < (int)row.size() && toDouble(row[cRR], tmp)) {
+                    sparseRR.addSample(tsec, toKph(tmp));
+                }
+            } else if (hasGPSSpeed) {
+                if (cGPSSpeed >= 0 && cGPSSpeed < (int)row.size() && toDouble(row[cGPSSpeed], tmp)) {
+                    sparseGpsSpeed.addSample(tsec, tmp);
+                }
             }
             
-            if (hasGear && cGear < (int)row.size()) {
-                double gearVal = 0;
-                fd.gear.push_back(toDouble(row[cGear], gearVal) ? (int)round(gearVal) : -1);
-            } else {
-                fd.gear.push_back(-1);
+            if (hasGear && cGear >= 0 && cGear < (int)row.size() && toDouble(row[cGear], tmp)) {
+                sparseGear.addSample(tsec, (int)round(tmp));
             }
             
-            if (hasRPM && cRPM < (int)row.size()) {
-                double rpmVal = 0;
-                fd.rpm.push_back(toDouble(row[cRPM], rpmVal) ? rpmVal : 0);
-            } else {
-                fd.rpm.push_back(0);
+            if (hasRPM && cRPM >= 0 && cRPM < (int)row.size() && toDouble(row[cRPM], tmp)) {
+                sparseRpm.addSample(tsec, tmp);
             }
             
-            if (hasGearChangeTime && cGearChangeTimeCol < (int)row.size()) {
-                double gctVal = 0;
-                fd.gearChangeTime.push_back(toDouble(row[cGearChangeTimeCol], gctVal) ? gctVal : 0);
-            } else {
-                fd.gearChangeTime.push_back(0);
+            if (hasGearChangeTime && cGearChangeTimeCol >= 0 && cGearChangeTimeCol < (int)row.size() && toDouble(row[cGearChangeTimeCol], tmp)) {
+                sparseGct.addSample(tsec, tmp);
             }
         }
         in.close();
 
-        // Apply optional data interpolation
-        if (USE_DATA_INTERPOLATION && fd.t_s.size() >= 2) {
-            size_t origSize = fd.t_s.size();
-            
-            interpolateFileData(fd.t_s, fd.ax_mps2, fd.tps,
-                               fd.wfl_kph, fd.wfr_kph, fd.wrl_kph, fd.wrr_kph,
-                               fd.gps_speed_kph, fd.gear, fd.rpm, fd.gearChangeTime,
-                               fd.hasWheelSpeeds, fd.hasGear, fd.hasRPM, fd.hasGearChangeTime);
-            
-            if (processAllFiles) {
-                cout << "  -> Interpolated: " << origSize << " -> " << fd.t_s.size() 
-                     << " samples (" << INTERPOLATION_SAMPLE_RATE_HZ << " Hz)\n";
-            } else {
-                cout << "Data interpolated: " << origSize << " -> " << fd.t_s.size() 
-                     << " samples at " << INTERPOLATION_SAMPLE_RATE_HZ << " Hz\n";
-            }
-        }
-
-        fd.validSamples = (int)fd.t_s.size();
+        // =========================
+        // Interpolate sparse channels to uniform time grid
+        // =========================
         
-        if (fd.validSamples < 10) {
-            cerr << "Not enough samples in " << selectedFile << "\n";
+        if (tMax <= tMin) {
+            cerr << "Invalid time range in " << selectedFile << "\n";
             if (!processAllFiles) return 1;
             continue;
         }
-
-        // Compute gear change times
-        fd.lastGearChangeTime.resize(fd.t_s.size(), -999.0);
-        if (fd.hasGear) {
-            for (size_t i = 1; i < fd.t_s.size(); i++) {
-                if (fd.gear[i] != fd.gear[i-1] && fd.gear[i] > 0 && fd.gear[i-1] > 0) {
-                    fd.lastGearChangeTime[i] = fd.t_s[i];
-                } else {
-                    fd.lastGearChangeTime[i] = fd.lastGearChangeTime[i-1];
+        
+        // Determine sample rate
+        double sampleRate = INTERPOLATION_SAMPLE_RATE_HZ;
+        if (AUTO_DETECT_SAMPLE_RATE && !sparseAx.empty() && sparseAx.times.size() > 1) {
+            // Use median delta from the channel with most samples
+            vector<double> deltas;
+            for (size_t i = 1; i < sparseAx.times.size(); i++) {
+                double dt = sparseAx.times[i] - sparseAx.times[i-1];
+                if (dt > 0) deltas.push_back(dt);
+            }
+            if (!deltas.empty()) {
+                sort(deltas.begin(), deltas.end());
+                double medianDt = deltas[deltas.size() / 2];
+                sampleRate = 1.0 / medianDt;
+            }
+        }
+        
+        // Generate uniform time grid
+        vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRate);
+        
+        if (uniformTime.empty()) {
+            cerr << "Failed to generate time grid for " << selectedFile << "\n";
+            if (!processAllFiles) return 1;
+            continue;
+        }
+        
+        // Interpolate each channel to uniform grid
+        FileData fd;
+        fd.filename = selectedFile;
+        fd.hasWheelSpeeds = hasWheelSpeeds;
+        fd.hasGear = hasGear;
+        fd.hasRPM = hasRPM;
+        fd.hasGearChangeTime = hasGearChangeTime;
+        
+        fd.t_s = uniformTime;
+        fd.ax_mps2 = interpolateSparseChannel(sparseAx, uniformTime, 0.0);
+        fd.tps = interpolateSparseChannel(sparseTps, uniformTime, 0.0);
+        
+        if (hasWheelSpeeds) {
+            fd.wfl_kph = interpolateSparseChannel(sparseFL, uniformTime, 0.0);
+            fd.wfr_kph = interpolateSparseChannel(sparseFR, uniformTime, 0.0);
+            fd.wrl_kph = interpolateSparseChannel(sparseRL, uniformTime, 0.0);
+            fd.wrr_kph = interpolateSparseChannel(sparseRR, uniformTime, 0.0);
+            fd.gps_speed_kph = vector<double>(uniformTime.size(), 0.0);
+        } else {
+            fd.wfl_kph = vector<double>(uniformTime.size(), 0.0);
+            fd.wfr_kph = vector<double>(uniformTime.size(), 0.0);
+            fd.wrl_kph = vector<double>(uniformTime.size(), 0.0);
+            fd.wrr_kph = vector<double>(uniformTime.size(), 0.0);
+            fd.gps_speed_kph = interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0);
+        }
+        
+        fd.gear = interpolateSparseChannelInt(sparseGear, uniformTime, 0);
+        fd.rpm = interpolateSparseChannel(sparseRpm, uniformTime, 0.0);
+        
+        // gearChangeTime: sparse event data - use 0.0 for samples without a value
+        // (value only appears at timestamps when a gear change just completed)
+        fd.gearChangeTime = vector<double>(uniformTime.size(), 0.0);
+        for (size_t si = 0; si < sparseGct.times.size(); si++) {
+            // Find closest uniform time index for this sparse event
+            double eventTime = sparseGct.times[si];
+            double eventValue = sparseGct.values[si];
+            
+            // Binary search for closest index
+            auto it = lower_bound(uniformTime.begin(), uniformTime.end(), eventTime);
+            size_t idx = (it == uniformTime.end()) ? uniformTime.size() - 1 : distance(uniformTime.begin(), it);
+            
+            // Check if previous index is closer
+            if (idx > 0 && (eventTime - uniformTime[idx - 1]) < (uniformTime[idx] - eventTime)) {
+                idx--;
+            }
+            
+            fd.gearChangeTime[idx] = eventValue;
+        }
+        
+        // lastGearChangeTime: track when gear column last changed (for manual mode)
+        fd.lastGearChangeTime = vector<double>(uniformTime.size(), -999.0);
+        if (hasGear && fd.gear.size() > 1) {
+            int lastGear = fd.gear[0];
+            double lastChangeTime = -999.0;
+            for (size_t i = 0; i < fd.gear.size(); i++) {
+                if (fd.gear[i] != lastGear) {
+                    lastChangeTime = fd.t_s[i];
+                    lastGear = fd.gear[i];
                 }
+                fd.lastGearChangeTime[i] = lastChangeTime;
             }
         }
 
-        // Extract coastdown samples from this file
+        // =========================
+        // COLLECT COASTDOWN DATA FROM THIS FILE
+        // =========================
         const double m = VEHICLE_MASS_KG;
-        const double m_eq = m * (1.0 + ROT_MASS_FRAC);
-        int fileCoastdownCount = 0;
-
+        
         for (size_t i = 0; i < fd.t_s.size(); i++) {
-            double ax = fd.ax_mps2[i];
-            double v = 0;
-            
-            if (fd.hasWheelSpeeds) {
-                // Vehicle speed = mean of front wheel speeds (non-driven, more reliable)
-                v = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);
-            } else {
-                v = fd.gps_speed_kph[i];
-            }
-
-            // Coastdown detection
+            // Coastdown detection: low throttle, decelerating
             if (fd.tps[i] > TPS_COAST_MAX) continue;
-            if (v < COAST_MIN_SPEED) continue;
+            
+            double ax = fd.ax_mps2[i];
             if (ax > COAST_MIN_DECEL || ax < COAST_MAX_DECEL) continue;
             
-            bool accept = true;
+            // Calculate vehicle speed
+            double v_kph;
+            if (fd.hasWheelSpeeds) {
+                v_kph = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);  // front axle (non-driven)
+            } else {
+                v_kph = fd.gps_speed_kph[i];
+            }
             
-            // Gear change filtering for coastdown (NEW AUTO MODE)
+            if (v_kph < COAST_MIN_SPEED) continue;
+            
+            // Gear change filtering for coastdown
             if (GEAR_CHANGE_FILTER_MODE_COAST > 0) {
                 bool rejectGear = shouldRejectForGearChange(
                     GEAR_CHANGE_FILTER_MODE_COAST,
@@ -1859,35 +1954,26 @@ int main() {
                     fd.hasGearChangeTime,
                     fd.hasGear
                 );
-                if (rejectGear) {
-                    accept = false;
-                }
+                if (rejectGear) continue;
             }
             
-            if (accept && USE_ADVANCED_COASTDOWN_FILTER) {
-                double score = computeCoastdownScore(fd.gear[i], ax, fd.rpm[i], fd.hasGear, fd.hasRPM);
-                if (score < COASTDOWN_MIN_SCORE) {
-                    accept = false;
-                }
-            }
+            // Advanced coastdown scoring (optional)
+            double score = computeCoastdownScore(fd.gear[i], ax, fd.rpm[i], fd.hasGear, fd.hasRPM);
+            if (score < COASTDOWN_MIN_SCORE) continue;
             
-            if (accept) {
-                double Froad = -m_eq * ax;
-                if (Froad > 0.0 && isfinite(Froad)) {
-                    allFilesCoastV.push_back(v);
-                    allFilesCoastF.push_back(Froad);
-                    fileCoastdownCount++;
-                }
-            }
+            // F_coast = m * |a| (force resisting motion)
+            double F_coast = m * fabs(ax);
+            
+            allFilesCoastV.push_back(v_kph);
+            allFilesCoastF.push_back(F_coast);
+        }
+        
+        if (processAllFiles) {
+            cout << "  -> Coastdown points collected: " << allFilesCoastV.size() << " total\n";
         }
 
-        if (processAllFiles) {
-            cout << "  -> " << fd.validSamples << " samples, " << fileCoastdownCount << " coastdown points\n";
-            allFileData.push_back(fd);
-        } else {
-            // Single file mode - store data
-            allFileData.push_back(fd);
-        }
+        // Store file data for further processing
+        allFileData.push_back(fd);
     }
 
     // =========================
