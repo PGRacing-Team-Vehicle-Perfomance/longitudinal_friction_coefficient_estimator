@@ -32,14 +32,14 @@ A C++ tool for analyzing tire slip ratio and longitudinal force (Fx) from vehicl
 - Coastdown analysis for road load coefficient fitting
 - Gear change filtering (manual and automatic modes)
 - 3D visualization of Fx vs Speed vs Slip
-- Friction coefficient (?) analysis
+- Friction coefficient μ analysis
 - Persistent car database with raw data storage
 
 ---
 
 ## Requirements
 
-- C++17 compatible compiler
+- C++17 compatible compiler (Project is fitted to run directly via Microsoft Visual Studio)
 - Python 3.x with `matplotlib`, `pandas`, `numpy` (for plotting)
 - Input CSV files with telemetry data
 
@@ -51,19 +51,19 @@ Place CSV files in the `input_files/` directory. Required columns:
 
 | Column Name | Required | Description |
 |-------------|----------|-------------|
-| `Time` | ? Yes | Timestamp in milliseconds |
-| `accelerometer_racebox_x` / `accel_x` / `ax` | ? Yes | Longitudinal acceleration |
-| `tps` / `throttle` | ? Yes | Throttle position (0-100%) |
-| `front_left_speed` | ?? * | Front left wheel speed |
-| `front_right_speed` | ?? * | Front right wheel speed |
-| `rear_left_speed` | ?? * | Rear left wheel speed |
-| `rear_right_speed` | ?? * | Rear right wheel speed |
-| `speed_gps` / `gps_speed` / `speed` | ?? * | GPS speed (fallback) |
-| `gear` | Optional | Current gear (for manual filtering) |
-| `gear_change_time` | Optional | Shift duration in ms (for auto filtering) |
-| `rpm` | Optional | Engine RPM |
+| `Time` | Yes | Timestamp in milliseconds |
+| `accelerometer_racebox_x` / `accel_x` / `ax` | Yes | Longitudinal acceleration |
+| `tps` / `throttle` | Yes | Throttle position (0-100%) |
+| `front_left_speed` | * | Front left wheel speed |
+| `front_right_speed` | * | Front right wheel speed |
+| `rear_left_speed` | Yes | Rear left wheel speed |
+| `rear_right_speed` | Yes | Rear right wheel speed |
+| `speed_gps` / `gps_speed` / `speed` | * | GPS speed (fallback) |
+| `gear` | Recommended | Current gear (for manual filtering) |
+| `gear_change_time` | Recommended | Shift duration in ms (for auto filtering) |
+| `rpm` | Optional | Engine RPM (Not tested!) |
 
-\* Either wheel speeds OR GPS speed required.
+\* Either front wheel speeds OR GPS speed required.
 
 ---
 
@@ -76,7 +76,7 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `SPEED_INPUT_IS_KPH` | `1` | Set to `1` if wheel speeds are in km/h, `0` if m/s |
-| `ACCEL_INPUT_IS_G` | `1` | Set to `1` if acceleration is in g, `0` if m/s? |
+| `ACCEL_INPUT_IS_G` | `1` | Set to `1` if acceleration is in g, `0` if m/s<sup>2</sup> |
 
 ---
 
@@ -100,16 +100,16 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_KNOWN_DOWNFORCE` | `1` | - | `1` = use downforce formula, `0` = ignore |
-| `AERO_CLA` | `4.0` | m? | Lift coefficient × reference area (ClA) |
+| `AERO_CLA` | `4.0` | m<sup>2</sup> | Lift coefficient × reference area (ClA) |
 | `AERO_DIST` | `0.45` | - | Aerodynamic distribution to rear (0.0-1.0) |
-| `AIR_DENSITY` | `1.225` | kg/m? | Air density (sea level, 15°C) |
+| `AIR_DENSITY` | `1.225` | kg/m<sup>3</sup> | Air density (sea level, 15°C) |
 
 #### Drag Settings
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_KNOWN_DRAG` | `0` | - | `1` = use drag formula, `0` = fit from coastdown |
-| `AERO_CDA` | `0` | m? | Drag coefficient × area (CdA) |
+| `AERO_CDA` | `0` | m<sup>2</sup> | Drag coefficient × area (CdA) |
 
 > **Dependency:** If `USE_KNOWN_DRAG = 1`, the road load C coefficient is set to 0 and drag is calculated separately using the CdA formula.
 
@@ -117,14 +117,14 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 
 ### Road Load
 
-Road load formula: **F_road = A + B×v + C×v?**
+Road load formula: **F_road = A + B×v + C×v<sup>2</sup>**
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_PREDEFINED_ROAD_LOAD` | `0` | - | `1` = use predefined values, `0` = fit from data |
 | `PREDEFINED_ROAD_LOAD_A` | `152.249` | N | Constant term (rolling resistance base) |
 | `PREDEFINED_ROAD_LOAD_B` | `10.7115` | N/(km/h) | Linear term (speed-dependent rolling) |
-| `PREDEFINED_ROAD_LOAD_C` | `0` | N/(km/h)? | Quadratic term (aero drag) |
+| `PREDEFINED_ROAD_LOAD_C` | `0` | N/(km/h)<sup>2</sup> | Quadratic term (aero drag) |
 
 > **Dependencies:**
 > - If `USE_PREDEFINED_ROAD_LOAD = 1`: Uses A, B, C values directly, skips coastdown fitting
@@ -153,7 +153,7 @@ Effective rolling radius formula: **R_eff = R_EFF_A × Fz + R_EFF_B**
 | `TPS_WOT_MIN` | `90.0` | % | Minimum throttle for WOT classification |
 | `MIN_SPEED_FOR_FX` | `10` | km/h | Minimum speed for Fx calculation |
 | `EPS_SPEED_KPH` | `10` | km/h | Minimum speed to avoid slip ratio explosion |
-| `WOT_MIN_ACCEL_MPS2` | `0.05` | m/s? | Minimum acceleration for valid WOT sample |
+| `WOT_MIN_ACCEL_MPS2` | `0.05` | m/s<sup>2</sup> | Minimum acceleration for valid WOT sample |
 
 #### Coastdown Detection
 
@@ -161,8 +161,8 @@ Effective rolling radius formula: **R_eff = R_EFF_A × Fz + R_EFF_B**
 |---------|---------|------|-------------|
 | `TPS_COAST_MAX` | `2.0` | % | Maximum throttle for coastdown |
 | `COAST_MIN_SPEED` | `5.0` | km/h | Minimum speed for valid coastdown |
-| `COAST_MIN_DECEL` | `-0.05` | m/s? | Minimum deceleration (must be negative) |
-| `COAST_MAX_DECEL` | `-5.0` | m/s? | Maximum deceleration (ignore heavy braking) |
+| `COAST_MIN_DECEL` | `-0.05` | m/s<sup>2</sup> | Minimum deceleration (must be negative) |
+| `COAST_MAX_DECEL` | `-5.0` | m/s<sup>2</sup> | Maximum deceleration (ignore heavy braking) |
 
 ---
 
@@ -210,13 +210,15 @@ These settings are **only used when filter mode = 2**:
 
 **How Auto Mode Works:**
 
+**IMPORTANT: FUNCTION NOT IMPLEMENTED IN LATEST RELEASE, AWAITS FIXES IN beta BRANCH!**
+
 The `gear_change_time` column contains the duration of the gear shift in milliseconds. This value only appears **after** the gear change completes. The filter works **retrospectively**:
 
 1. When `gear_change_time` value appears (e.g., 500ms)
 2. Filter marks all samples in the previous 500ms as rejected
 3. Buffer must be large enough to hold samples for retrospective marking
 
-> ?? **Important:** `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` must be **?** maximum expected `gear_change_time` value (converted to seconds). Example: if shifts can take up to 800ms, set buffer to at least 0.8 seconds.
+> **Important:** `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` must be **>** maximum expected `gear_change_time` value (converted to seconds). Example: if shifts can take up to 800ms, set buffer to at least 0.8 seconds.
 
 ---
 
@@ -232,7 +234,7 @@ These settings are **only used when filter mode = 1**:
 **How Manual Mode Works:**
 
 1. Monitors the `gear` column for value changes
-2. When gear changes (e.g., 3 ? 4), marks the timestamp
+2. When gear changes (e.g., 3 -> 4), marks the timestamp
 3. Rejects all samples for the specified duration **after** the change
 
 ---
@@ -243,8 +245,8 @@ These settings were used in an older implementation and are **no longer active**
 
 | Setting | Status | Description |
 |---------|--------|-------------|
-| `WOT_POST_SHIFT_REJECT_TIME` | ? Deprecated | Was used for forward-filtering after shift |
-| `COAST_POST_SHIFT_REJECT_TIME` | ? Deprecated | Was used for forward-filtering after shift |
+| `WOT_POST_SHIFT_REJECT_TIME` | Deprecated | Was used for forward-filtering after shift |
+| `COAST_POST_SHIFT_REJECT_TIME` | Deprecated | Was used for forward-filtering after shift |
 
 ---
 
@@ -275,6 +277,8 @@ These settings were used in an older implementation and are **no longer active**
 
 #### Slip Ratio Bins
 
+κ<sub>rel</sub> = $\frac{V_{\text{rear}}}{V_{\text{front}}} - 1$
+
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `SLIP_REL_BIN_W` | `0.01` | - | Bin width for relative slip ratio |
@@ -282,6 +286,10 @@ These settings were used in an older implementation and are **no longer active**
 | `SLIP_REL_MAX` | `10.00` | - | Maximum slip ratio |
 
 #### Differential Slip Bins
+
+**WARNING - THIS DATA IS USELESS UNTIL BETTER FILTRATION IS IMPLEMENTED**
+
+κ<sub>diff</sub> = $V_{\text{rear}} - V_{\text{front}}$
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
@@ -309,7 +317,7 @@ These settings were used in an older implementation and are **no longer active**
 | `OUT_OPT_SLIP_VS_SPEED_FILE` | `out_optimal_slip_vs_speed_bins.csv` | Optimal slip vs speed |
 | `OUT_COASTDOWN_COMPARISON` | `out_coastdown_comparison.csv` | Road load comparison |
 | `OUT_3D_PLOT_DATA_FILE` | `out_3d_plot_data.csv` | Raw data for 3D Fx plot |
-| `OUT_3D_MU_PLOT_DATA_FILE` | `out_3d_mu_plot_data.csv` | Raw data for 3D ? plot |
+| `OUT_3D_MU_PLOT_DATA_FILE` | `out_3d_mu_plot_data.csv` | Raw data for 3D μ plot |
 
 #### Directories
 
@@ -319,104 +327,56 @@ These settings were used in an older implementation and are **no longer active**
 | `INPUT_FILES_DIR` | `input_files/` | Input CSV files location |
 
 ---
-
 ## Setting Dependencies
 
 ### Quick Reference Diagrams
 
 #### Gear Change Filter Mode Dependencies
 
-```
-???????????????????????????????????????????????????????????????????????????????
-?                        GEAR CHANGE FILTER MODE                              ?
-???????????????????????????????????????????????????????????????????????????????
-?                       ?                       ?                             ?
-?  Mode 0 (Disabled)    ?  Mode 1 (Manual)      ?  Mode 2 (Auto)              ?
-?  ??????????????????   ?  ??????????????????   ?  ??????????????????         ?
-?                       ?                       ?                             ?
-?  No settings needed   ?  Required column:     ?  Required column:           ?
-?                       ?   gear               ?   gear_change_time         ?
-?                       ?                       ?                             ?
-?                       ?  Active settings:     ?  Active settings:           ?
-?                       ?  ? WOT_GEAR_CHANGE_  ?  ? GEAR_CHANGE_TIME_       ?
-?                       ?     REJECT_TIME       ?     ACTIVE_THRESHOLD_MS     ?
-?                       ?  ? COASTDOWN_GEAR_   ?  ? GEAR_CHANGE_            ?
-?                       ?     CHANGE_REJECT_    ?     RETROSPECTIVE_          ?
-?                       ?     TIME              ?     BUFFER_SEC              ?
-?                       ?                       ?                             ?
-?                       ?  Ignored settings:    ?  Ignored settings:          ?
-?                       ?  ? GEAR_CHANGE_TIME_ ?  ? WOT_GEAR_CHANGE_        ?
-?                       ?     ACTIVE_THRESHOLD  ?     REJECT_TIME             ?
-?                       ?  ? GEAR_CHANGE_      ?  ? COASTDOWN_GEAR_         ?
-?                       ?     RETROSPECTIVE_    ?     CHANGE_REJECT_TIME      ?
-?                       ?     BUFFER_SEC        ?                             ?
-?                       ?                       ?                             ?
-???????????????????????????????????????????????????????????????????????????????
-```
+Applies separately to:
+
+* `GEAR_CHANGE_FILTER_MODE_WOT`
+* `GEAR_CHANGE_FILTER_MODE_COAST`
+
+| Mode | Name     | Required column    | Active settings                                                                | Ignored settings                                                               |
+| ---: | -------- | ------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+|  `0` | Disabled | None               | None                                                                           | All mode-specific gear filter settings                                         |
+|  `1` | Manual   | `gear`             | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` |
+|  `2` | Auto     | `gear_change_time` | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             |
+
+---
 
 #### Road Load Configuration Dependencies
 
-```
-???????????????????????????????????????????????????????????????????????????????
-?                           ROAD LOAD CONFIGURATION                           ?
-???????????????????????????????????????????????????????????????????????????????
-?                                     ?                                       ?
-?  USE_PREDEFINED_ROAD_LOAD = 0       ?  USE_PREDEFINED_ROAD_LOAD = 1        ?
-?  ?????????????????????????????      ?  ?????????????????????????????        ?
-?  Fits A, B, C from coastdown data   ?  Uses predefined A, B, C values       ?
-?                                     ?                                       ?
-?  ??? USE_KNOWN_DRAG = 0             ?  ??? USE_KNOWN_DRAG = 0              ?
-?  ?   Fits all three: A, B, C        ?  ?   Uses A, B, C as defined          ?
-?  ?                                  ?  ?                                    ?
-?  ??? USE_KNOWN_DRAG = 1             ?  ??? USE_KNOWN_DRAG = 1              ?
-?      Fits only A, B                 ?      Uses A, B only                   ?
-?      C = 0                          ?      C ignored                        ?
-?      Drag from CdA formula          ?      Drag from CdA formula            ?
-?                                     ?                                       ?
-???????????????????????????????????????????????????????????????????????????????
-```
+Road load model: **F_road = A + B·v + C·v²**
+
+| Setting combo                                           | What happens                  | Uses A/B/C from | Notes                                                |
+| ------------------------------------------------------- | ----------------------------- | --------------- | ---------------------------------------------------- |
+| `USE_PREDEFINED_ROAD_LOAD = 0` and `USE_KNOWN_DRAG = 0` | Fit A, B, C from coastdown    | Data fit        | Full road-load fit                                   |
+| `USE_PREDEFINED_ROAD_LOAD = 0` and `USE_KNOWN_DRAG = 1` | Fit A, B only; ignore C       | Data fit        | Aero drag computed from `AERO_CDA` and `AIR_DENSITY` |
+| `USE_PREDEFINED_ROAD_LOAD = 1` and `USE_KNOWN_DRAG = 0` | Use predefined A, B, C        | Macros          | Uses `PREDEFINED_ROAD_LOAD_A/B/C`                    |
+| `USE_PREDEFINED_ROAD_LOAD = 1` and `USE_KNOWN_DRAG = 1` | Use predefined A, B; ignore C | Macros          | Aero drag computed from `AERO_CDA` and `AIR_DENSITY` |
+
+---
 
 #### Advanced Coastdown Filter Dependencies
 
-```
-???????????????????????????????????????????????????????????????????????????????
-?                        ADVANCED COASTDOWN FILTER                            ?
-???????????????????????????????????????????????????????????????????????????????
-?                                     ?                                       ?
-?  USE_ADVANCED_COASTDOWN_FILTER = 0  ?  USE_ADVANCED_COASTDOWN_FILTER = 1   ?
-?  ?????????????????????????????????  ?  ?????????????????????????????????    ?
-?  Basic filtering only               ?  Weighted scoring enabled             ?
-?                                     ?                                       ?
-?  Ignored settings:                  ?  Active settings:                     ?
-?  ? COASTDOWN_MIN_GEAR              ?  ? COASTDOWN_MIN_GEAR                ?
-?  ? COASTDOWN_ALLOW_NEUTRAL         ?  ? COASTDOWN_ALLOW_NEUTRAL           ?
-?  ? COASTDOWN_RPM_IDLE_MIN/MAX      ?  ? COASTDOWN_RPM_IDLE_MIN/MAX        ?
-?  ? COASTDOWN_WEIGHT_GEAR           ?  ? COASTDOWN_WEIGHT_GEAR             ?
-?  ? COASTDOWN_WEIGHT_DECEL          ?  ? COASTDOWN_WEIGHT_DECEL            ?
-?  ? COASTDOWN_WEIGHT_RPM            ?  ? COASTDOWN_WEIGHT_RPM              ?
-?  ? COASTDOWN_MIN_SCORE             ?  ? COASTDOWN_MIN_SCORE               ?
-?                                     ?                                       ?
-???????????????????????????????????????????????????????????????????????????????
-```
+| `USE_ADVANCED_COASTDOWN_FILTER` | Behavior                 | Settings used                                                                                                                                                                                         | Settings ignored                                                                                                                                                                                      |
+| ------------------------------: | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|                             `0` | Basic filtering only     | None from this section                                                                                                                                                                                | `COASTDOWN_MIN_GEAR`, `COASTDOWN_ALLOW_NEUTRAL`, `COASTDOWN_RPM_IDLE_MIN`, `COASTDOWN_RPM_IDLE_MAX`, `COASTDOWN_WEIGHT_GEAR`, `COASTDOWN_WEIGHT_DECEL`, `COASTDOWN_WEIGHT_RPM`, `COASTDOWN_MIN_SCORE` |
+|                             `1` | Weighted scoring enabled | `COASTDOWN_MIN_GEAR`, `COASTDOWN_ALLOW_NEUTRAL`, `COASTDOWN_RPM_IDLE_MIN`, `COASTDOWN_RPM_IDLE_MAX`, `COASTDOWN_WEIGHT_GEAR`, `COASTDOWN_WEIGHT_DECEL`, `COASTDOWN_WEIGHT_RPM`, `COASTDOWN_MIN_SCORE` | None                                                                                                                                                                                                  |
+
+---
 
 #### Interpolation Settings Dependencies
 
-```
-???????????????????????????????????????????????????????????????????????????????
-?                          INTERPOLATION SETTINGS                             ?
-???????????????????????????????????????????????????????????????????????????????
-?                                     ?                                       ?
-?  AUTO_DETECT_SAMPLE_RATE = 1        ?  AUTO_DETECT_SAMPLE_RATE = 0         ?
-?  ???????????????????????????        ?  ???????????????????????????          ?
-?  Sample rate detected from data     ?  Uses defined sample rate             ?
-?                                     ?                                       ?
-?  Ignored:                           ?  Active:                              ?
-?  ? INTERPOLATION_SAMPLE_RATE_HZ    ?  ? INTERPOLATION_SAMPLE_RATE_HZ      ?
-?                                     ?                                       ?
-???????????????????????????????????????????????????????????????????????????????
-```
+| `AUTO_DETECT_SAMPLE_RATE` | Sample rate source      | `INTERPOLATION_SAMPLE_RATE_HZ` |
+| ------------------------: | ----------------------- | ------------------------------ |
+|                       `1` | Auto-detected from data | Ignored                        |
+|                       `0` | Fixed value from config | Used                           |
 
 ---
+
 
 ## Usage
 
@@ -492,7 +452,7 @@ These settings were used in an older implementation and are **no longer active**
 | `out_optimal_slip_vs_speed_bins.csv` | Optimal slip ratio for each speed bin | Traction control tuning |
 | `out_coastdown_comparison.csv` | Comparison of old/new/combined road load fits | Road load validation |
 | `out_3d_plot_data.csv` | Raw data for 3D visualization (speed, slip, Fx) | 3D surface plots |
-| `out_3d_mu_plot_data.csv` | Raw data for friction coefficient analysis | ?-slip analysis |
+| `out_3d_mu_plot_data.csv` | Raw data for friction coefficient analysis | μ-slip analysis |
 
 ---
 
@@ -515,21 +475,9 @@ These settings were used in an older implementation and are **no longer active**
    - Check wheel speed sensor data quality
 
 4. **Retrospective filter not working**
-   - Ensure `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` ? max shift time
+   - Ensure `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` > max shift time
    - Verify `gear_change_time` column contains values in milliseconds
 
 ---
-
-## License
-
-MIT License - See LICENSE file for details.
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Submit a pull request
 
 Repository: https://github.com/pasjans05/slipratio
