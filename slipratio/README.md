@@ -89,7 +89,7 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | `CG_HEIGHT_M` | `0.33` | m | Center of gravity height |
 | `CG_TO_FRONT_M` | `0.9015` | m | Distance from CG to front axle |
 | `CG_TO_REAR_M` | *(calculated)* | m | Distance from CG to rear axle (auto-calculated) |
-| `ROT_MASS_FRAC` | `0.03` | - | Rotational inertia fraction: `m_eq = m × (1 + ROT_MASS_FRAC)` |
+| `ROT_MASS_FRAC` | `0.03` | - | Rotational inertia fraction: `m_eq = m Ã— (1 + ROT_MASS_FRAC)` |
 
 ---
 
@@ -100,16 +100,16 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_KNOWN_DOWNFORCE` | `1` | - | `1` = use downforce formula, `0` = ignore |
-| `AERO_CLA` | `4.0` | m? | Lift coefficient × reference area (ClA) |
+| `AERO_CLA` | `4.0` | m? | Lift coefficient Ã— reference area (ClA) |
 | `AERO_DIST` | `0.45` | - | Aerodynamic distribution to rear (0.0-1.0) |
-| `AIR_DENSITY` | `1.225` | kg/m? | Air density (sea level, 15°C) |
+| `AIR_DENSITY` | `1.225` | kg/m? | Air density (sea level, 15Â°C) |
 
 #### Drag Settings
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_KNOWN_DRAG` | `0` | - | `1` = use drag formula, `0` = fit from coastdown |
-| `AERO_CDA` | `0` | m? | Drag coefficient × area (CdA) |
+| `AERO_CDA` | `0` | m? | Drag coefficient Ã— area (CdA) |
 
 > **Dependency:** If `USE_KNOWN_DRAG = 1`, the road load C coefficient is set to 0 and drag is calculated separately using the CdA formula.
 
@@ -117,7 +117,7 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 
 ### Road Load
 
-Road load formula: **F_road = A + B×v + C×v?**
+Road load formula: **F_road = A + BÃ—v + CÃ—v?**
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
@@ -134,7 +134,7 @@ Road load formula: **F_road = A + B×v + C×v?**
 
 ### Tire Model
 
-Effective rolling radius formula: **R_eff = R_EFF_A × Fz + R_EFF_B**
+Effective rolling radius formula: **R_eff = R_EFF_A Ã— Fz + R_EFF_B**
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
@@ -206,7 +206,6 @@ These settings are **only used when filter mode = 2**:
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS` | `50.0` | ms | Minimum value to detect a gear change event |
 | `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `2.0` | s | Buffer size for retrospective filtering |
 
 **How Auto Mode Works:**
@@ -336,7 +335,7 @@ These settings were used in an older implementation and are **no longer active**
 ?  ??????????????????   ?  ??????????????????   ?  ??????????????????         ?
 ?                       ?                       ?                             ?
 ?  No settings needed   ?  Required column:     ?  Required column:           ?
-?                       ?  • gear               ?  • gear_change_time         ?
+?                       ?  Â• gear               ?  Â• gear_change_time         ?
 ?                       ?                       ?                             ?
 ?                       ?  Active settings:     ?  Active settings:           ?
 ?                       ?  ? WOT_GEAR_CHANGE_  ?  ? GEAR_CHANGE_TIME_       ?
