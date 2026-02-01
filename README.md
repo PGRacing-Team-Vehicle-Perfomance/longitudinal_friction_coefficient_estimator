@@ -40,6 +40,7 @@ A C++ tool for analyzing tire slip ratio and longitudinal force (Fx) from vehicl
 ## Requirements
 
 - C++17 compatible compiler (Project is fitted to run directly via Microsoft Visual Studio)
+- To run the program simply copy the repo URL into "clone repo" option in the launcher.
 - Python 3.x with `matplotlib`, `pandas`, `numpy` (for plotting)
 - Input CSV files with telemetry data
 
