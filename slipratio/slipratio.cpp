@@ -40,10 +40,10 @@ namespace fs = std::filesystem;
 #define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
-#define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
+#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
 
-#define PREDEFINED_ROAD_LOAD_A    152.249    // Constant term [N] (rolling resistance base)
-#define PREDEFINED_ROAD_LOAD_B    10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
+#define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
+#define PREDEFINED_ROAD_LOAD_B    0 // 10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
 #define PREDEFINED_ROAD_LOAD_C    0    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
 
 // Unit conversion
@@ -1382,6 +1382,139 @@ void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<
 }
 
 // =========================
+// Generate Comparison Coastdown Plot (Two Cars)
+// =========================
+
+void compareCoastdownPlot(const CarData& car1, const CarData& car2) {
+    if (car1.coastdownSpeeds.empty() && car2.coastdownSpeeds.empty()) {
+        cout << "\nError: No coastdown data available for either car.\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_coastdown_comparison.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export Car 1 data
+    pyScript << "# Car 1: " << car1.name << "\n";
+    pyScript << "speeds1 = [";
+    for (size_t i = 0; i < car1.coastdownSpeeds.size(); i++) {
+        pyScript << car1.coastdownSpeeds[i];
+        if (i < car1.coastdownSpeeds.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "forces1 = [";
+    for (size_t i = 0; i < car1.coastdownForces.size(); i++) {
+        pyScript << car1.coastdownForces[i];
+        if (i < car1.coastdownForces.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "A1 = " << car1.roadLoad.A << "\n";
+    pyScript << "B1 = " << car1.roadLoad.B << "\n";
+    pyScript << "C1 = " << car1.roadLoad.C << "\n\n";
+    
+    // Export Car 2 data
+    pyScript << "# Car 2: " << car2.name << "\n";
+    pyScript << "speeds2 = [";
+    for (size_t i = 0; i < car2.coastdownSpeeds.size(); i++) {
+        pyScript << car2.coastdownSpeeds[i];
+        if (i < car2.coastdownSpeeds.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "forces2 = [";
+    for (size_t i = 0; i < car2.coastdownForces.size(); i++) {
+        pyScript << car2.coastdownForces[i];
+        if (i < car2.coastdownForces.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "A2 = " << car2.roadLoad.A << "\n";
+    pyScript << "B2 = " << car2.roadLoad.B << "\n";
+    pyScript << "C2 = " << car2.roadLoad.C << "\n\n";
+    
+    // Aero parameters
+    pyScript << "USE_KNOWN_DRAG = " << USE_KNOWN_DRAG << "\n";
+    pyScript << "AERO_CDA = " << AERO_CDA << "\n";
+    pyScript << "AIR_DENSITY = " << AIR_DENSITY << "\n";
+    pyScript << "KPH_TO_MPS = " << KPH_TO_MPS << "\n\n";
+    
+    // Generate curves
+    pyScript << "# Generate fitted curves\n";
+    pyScript << "v_min = 0\n";
+    pyScript << "v_max = 120\n";
+    pyScript << "if speeds1:\n";
+    pyScript << "    v_min = min(v_min, min(speeds1))\n";
+    pyScript << "    v_max = max(v_max, max(speeds1))\n";
+    pyScript << "if speeds2:\n";
+    pyScript << "    v_min = min(v_min, min(speeds2))\n";
+    pyScript << "    v_max = max(v_max, max(speeds2))\n\n";
+    
+    pyScript << "v_curve = np.linspace(v_min, v_max, 200)\n\n";
+    
+    pyScript << "if USE_KNOWN_DRAG:\n";
+    pyScript << "    def calc_drag(v_kph):\n";
+    pyScript << "        v_mps = v_kph * KPH_TO_MPS\n";
+    pyScript << "        return 0.5 * AERO_CDA * AIR_DENSITY * v_mps * v_mps\n";
+    pyScript << "    F_curve1 = A1 + B1 * v_curve + np.vectorize(calc_drag)(v_curve)\n";
+    pyScript << "    F_curve2 = A2 + B2 * v_curve + np.vectorize(calc_drag)(v_curve)\n";
+    pyScript << "else:\n";
+    pyScript << "    F_curve1 = A1 + B1 * v_curve + C1 * v_curve**2\n";
+    pyScript << "    F_curve2 = A2 + B2 * v_curve + C2 * v_curve**2\n\n";
+    
+    // Create plot
+    pyScript << "fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))\n\n";
+    
+    pyScript << "# Main plot\n";
+    pyScript << "ax1.scatter(speeds1, forces1, c='blue', s=20, alpha=0.6, label='" << car1.name << " data')\n";
+    pyScript << "ax1.plot(v_curve, F_curve1, 'b-', linewidth=2, label='" << car1.name << " fit')\n";
+    pyScript << "ax1.scatter(speeds2, forces2, c='red', s=20, alpha=0.6, label='" << car2.name << " data')\n";
+    pyScript << "ax1.plot(v_curve, F_curve2, 'r-', linewidth=2, label='" << car2.name << " fit')\n";
+    pyScript << "ax1.grid(True, alpha=0.3)\n";
+    pyScript << "ax1.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Road Load Force [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_title('Coastdown Comparison', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax1.legend(fontsize=10)\n\n";
+    
+    pyScript << "# Difference plot\n";
+    pyScript << "diff_curve = F_curve2 - F_curve1\n";
+    pyScript << "ax2.plot(v_curve, diff_curve, 'g-', linewidth=2)\n";
+    pyScript << "ax2.axhline(y=0, color='k', linestyle='--', alpha=0.5)\n";
+    pyScript << "ax2.grid(True, alpha=0.3)\n";
+    pyScript << "ax2.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_ylabel('Force Difference [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_title('" << car2.name << " - " << car1.name << "', fontsize=12, fontweight='bold')\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_coastdown_comparison.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_coastdown_comparison.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
 // Generate Coastdown Data Plot with Fitted Curve
 // =========================
 
@@ -1525,6 +1658,469 @@ void generateCoastdownPlot(const CarData& car) {
     if (result != 0) {
         cout << "\nNote: Could not auto-execute Python script (Python may not be in PATH).\n";
         cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Compare Fx vs Slip - All Speeds (OLD Method)
+// =========================
+
+void compareFxVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
+    if (car1.slipRelSamples_slip.empty() && car2.slipRelSamples_slip.empty()) {
+        cout << "No data available for either car\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_fx_vs_slip_comparison_all_speeds.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export car 1 data
+    pyScript << "# " << car1.name << " data\n";
+    pyScript << "slip1 = [";
+    for (size_t i = 0; i < car1.slipRelSamples_slip.size(); i++) {
+        pyScript << car1.slipRelSamples_slip[i];
+        if (i < car1.slipRelSamples_slip.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nfx1 = [";
+    for (size_t i = 0; i < car1.slipRelSamples_Fx.size(); i++) {
+        pyScript << car1.slipRelSamples_Fx[i];
+        if (i < car1.slipRelSamples_Fx.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Export car 2 data
+    pyScript << "# " << car2.name << " data\n";
+    pyScript << "slip2 = [";
+    for (size_t i = 0; i < car2.slipRelSamples_slip.size(); i++) {
+        pyScript << car2.slipRelSamples_slip[i];
+        if (i < car2.slipRelSamples_slip.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nfx2 = [";
+    for (size_t i = 0; i < car2.slipRelSamples_Fx.size(); i++) {
+        pyScript << car2.slipRelSamples_Fx[i];
+        if (i < car2.slipRelSamples_Fx.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
+    
+    pyScript << "# Scatter plot with alpha for overlapping points\n";
+    pyScript << "if slip1 and fx1:\n";
+    pyScript << "    ax.scatter(slip1, fx1, c='blue', s=3, alpha=0.5, label='" 
+             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
+    pyScript << "if slip2 and fx2:\n";
+    pyScript << "    ax.scatter(slip2, fx2, c='red', s=3, alpha=0.5, label='" 
+             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
+    
+    pyScript << "ax.grid(True, alpha=0.3)\n";
+    pyScript << "ax.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('Fx vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.legend(fontsize=10)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_fx_vs_slip_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_fx_vs_slip_comparison_all_speeds.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "  Car 1 (" << car1.name << "): " << car1.slipRelSamples_slip.size() << " points\n";
+    cout << "  Car 2 (" << car2.name << "): " << car2.slipRelSamples_slip.size() << " points\n";
+    
+    string pythonCmd = "python " + scriptName;
+    system(pythonCmd.c_str());
+}
+
+// =========================
+// Compare Fx vs Slip - All Speeds (LOADED RADIUS Method)
+// =========================
+
+void compareFxVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
+    if (car1.slipRLSamples_slip.empty() && car2.slipRLSamples_slip.empty()) {
+        cout << "No data available for either car\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_fx_vs_slip_rl_comparison_all_speeds.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export car 1 data
+    pyScript << "# " << car1.name << " data (Loaded Radius Method)\n";
+    pyScript << "slip1 = [";
+    for (size_t i = 0; i < car1.slipRLSamples_slip.size(); i++) {
+        pyScript << car1.slipRLSamples_slip[i];
+        if (i < car1.slipRLSamples_slip.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nfx1 = [";
+    for (size_t i = 0; i < car1.slipRLSamples_Fx.size(); i++) {
+        pyScript << car1.slipRLSamples_Fx[i];
+        if (i < car1.slipRLSamples_Fx.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Export car 2 data
+    pyScript << "# " << car2.name << " data (Loaded Radius Method)\n";
+    pyScript << "slip2 = [";
+    for (size_t i = 0; i < car2.slipRLSamples_slip.size(); i++) {
+        pyScript << car2.slipRLSamples_slip[i];
+        if (i < car2.slipRLSamples_slip.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nfx2 = [";
+    for (size_t i = 0; i < car2.slipRLSamples_Fx.size(); i++) {
+        pyScript << car2.slipRLSamples_Fx[i];
+        if (i < car2.slipRLSamples_Fx.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
+    
+    pyScript << "# Scatter plot with alpha for overlapping points\n";
+    pyScript << "if slip1 and fx1:\n";
+    pyScript << "    ax.scatter(slip1, fx1, c='blue', s=3, alpha=0.5, label='" 
+             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
+    pyScript << "if slip2 and fx2:\n";
+    pyScript << "    ax.scatter(slip2, fx2, c='red', s=3, alpha=0.5, label='" 
+             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
+    
+    pyScript << "ax.grid(True, alpha=0.3)\n";
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('Fx vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.legend(fontsize=10)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_fx_vs_slip_rl_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_fx_vs_slip_rl_comparison_all_speeds.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "  Car 1 (" << car1.name << "): " << car1.slipRLSamples_slip.size() << " points\n";
+    cout << "  Car 2 (" << car2.name << "): " << car2.slipRLSamples_slip.size() << " points\n";
+    
+    string pythonCmd = "python " + scriptName;
+    system(pythonCmd.c_str());
+}
+
+// =========================
+// Compare μ vs Slip - All Speeds (OLD Method)
+// =========================
+
+void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
+    if ((car1.slipRelSamples_slip.empty() || car1.slipRelSamples_Fz.empty()) && 
+        (car2.slipRelSamples_slip.empty() || car2.slipRelSamples_Fz.empty())) {
+        cout << "No data available for either car\n";
+        return;
+    }
+    
+    // Calculate μ for car 1
+    vector<double> mu1, slip1_filtered;
+    for (size_t i = 0; i < car1.slipRelSamples_slip.size(); i++) {
+        if (i >= car1.slipRelSamples_Fz.size()) break;
+        double fz = car1.slipRelSamples_Fz[i];
+        if (fz < 100.0 || !isfinite(fz)) continue;
+        
+        double fx = car1.slipRelSamples_Fx[i];
+        double slip = car1.slipRelSamples_slip[i];
+        if (!isfinite(fx) || !isfinite(slip)) continue;
+        
+        mu1.push_back(fx / fz);
+        slip1_filtered.push_back(slip);
+    }
+    
+    // Calculate μ for car 2
+    vector<double> mu2, slip2_filtered;
+    for (size_t i = 0; i < car2.slipRelSamples_slip.size(); i++) {
+        if (i >= car2.slipRelSamples_Fz.size()) break;
+        double fz = car2.slipRelSamples_Fz[i];
+        if (fz < 100.0 || !isfinite(fz)) continue;
+        
+        double fx = car2.slipRelSamples_Fx[i];
+        double slip = car2.slipRelSamples_slip[i];
+        if (!isfinite(fx) || !isfinite(slip)) continue;
+        
+        mu2.push_back(fx / fz);
+        slip2_filtered.push_back(slip);
+    }
+    
+    if (mu1.empty() && mu2.empty()) {
+        cout << "No valid μ data for either car\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_mu_vs_slip_comparison_all_speeds.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export car 1 data
+    pyScript << "# " << car1.name << " data\n";
+    pyScript << "slip1 = [";
+    for (size_t i = 0; i < slip1_filtered.size(); i++) {
+        pyScript << slip1_filtered[i];
+        if (i < slip1_filtered.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nmu1 = [";
+    for (size_t i = 0; i < mu1.size(); i++) {
+        pyScript << mu1[i];
+        if (i < mu1.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Export car 2 data
+    pyScript << "# " << car2.name << " data\n";
+    pyScript << "slip2 = [";
+    for (size_t i = 0; i < slip2_filtered.size(); i++) {
+        pyScript << slip2_filtered[i];
+        if (i < slip2_filtered.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nmu2 = [";
+    for (size_t i = 0; i < mu2.size(); i++) {
+        pyScript << mu2[i];
+        if (i < mu2.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
+    
+    pyScript << "# Scatter plot with alpha for overlapping points\n";
+    pyScript << "if slip1 and mu1:\n";
+    pyScript << "    ax.scatter(slip1, mu1, c='blue', s=3, alpha=0.5, label='" 
+             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
+    pyScript << "if slip2 and mu2:\n";
+    pyScript << "    ax.scatter(slip2, mu2, c='red', s=3, alpha=0.5, label='" 
+             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
+    
+    pyScript << "ax.grid(True, alpha=0.3)\n";
+    pyScript << "ax.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('μ (Fx/Fz) vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.legend(fontsize=10)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_mu_vs_slip_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_mu_vs_slip_comparison_all_speeds.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
+    cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
+    
+    string pythonCmd = "python " + scriptName;
+    system(pythonCmd.c_str());
+}
+
+// =========================
+// Compare μ vs Slip - All Speeds (LOADED RADIUS Method)
+// =========================
+
+void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
+    if ((car1.slipRLSamples_slip.empty() || car1.slipRLSamples_Fz.empty()) && 
+        (car2.slipRLSamples_slip.empty() || car2.slipRLSamples_Fz.empty())) {
+        cout << "No data available for either car\n";
+        return;
+    }
+    
+    // Calculate μ for car 1
+    vector<double> mu1, slip1_filtered;
+    for (size_t i = 0; i < car1.slipRLSamples_slip.size(); i++) {
+        if (i >= car1.slipRLSamples_Fz.size()) break;
+        double fz = car1.slipRLSamples_Fz[i];
+        if (fz < 100.0 || !isfinite(fz)) continue;
+        
+        double fx = car1.slipRLSamples_Fx[i];
+        double slip = car1.slipRLSamples_slip[i];
+        if (!isfinite(fx) || !isfinite(slip)) continue;
+        
+        mu1.push_back(fx / fz);
+        slip1_filtered.push_back(slip);
+    }
+    
+    // Calculate μ for car 2
+    vector<double> mu2, slip2_filtered;
+    for (size_t i = 0; i < car2.slipRLSamples_slip.size(); i++) {
+        if (i >= car2.slipRLSamples_Fz.size()) break;
+        double fz = car2.slipRLSamples_Fz[i];
+        if (fz < 100.0 || !isfinite(fz)) continue;
+        
+        double fx = car2.slipRLSamples_Fx[i];
+        double slip = car2.slipRLSamples_slip[i];
+        if (!isfinite(fx) || !isfinite(slip)) continue;
+        
+        mu2.push_back(fx / fz);
+        slip2_filtered.push_back(slip);
+    }
+    
+    if (mu1.empty() && mu2.empty()) {
+        cout << "No valid μ data for either car\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_mu_vs_slip_rl_comparison_all_speeds.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export car 1 data
+    pyScript << "# " << car1.name << " data (Loaded Radius Method)\n";
+    pyScript << "slip1 = [";
+    for (size_t i = 0; i < slip1_filtered.size(); i++) {
+        pyScript << slip1_filtered[i];
+        if (i < slip1_filtered.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nmu1 = [";
+    for (size_t i = 0; i < mu1.size(); i++) {
+        pyScript << mu1[i];
+        if (i < mu1.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Export car 2 data
+    pyScript << "# " << car2.name << " data (Loaded Radius Method)\n";
+    pyScript << "slip2 = [";
+    for (size_t i = 0; i < slip2_filtered.size(); i++) {
+        pyScript << slip2_filtered[i];
+        if (i < slip2_filtered.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\nmu2 = [";
+    for (size_t i = 0; i < mu2.size(); i++) {
+        pyScript << mu2[i];
+        if (i < mu2.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
+    
+    pyScript << "# Scatter plot with alpha for overlapping points\n";
+    pyScript << "if slip1 and mu1:\n";
+    pyScript << "    ax.scatter(slip1, mu1, c='blue', s=3, alpha=0.5, label='" 
+             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
+    pyScript << "if slip2 and mu2:\n";
+    pyScript << "    ax.scatter(slip2, mu2, c='red', s=3, alpha=0.5, label='" 
+             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
+    
+    pyScript << "ax.grid(True, alpha=0.3)\n";
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('μ (Fx/Fz) vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.legend(fontsize=10)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_mu_vs_slip_rl_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_mu_vs_slip_rl_comparison_all_speeds.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
+    cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
+    
+    string pythonCmd = "python " + scriptName;
+    system(pythonCmd.c_str());
+}
+
+// =========================
+// Comparison Menu
+// =========================
+
+void comparisonMenu(const CarData& car1, const CarData& car2) {
+    while (true) {
+        cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+        cout << "║  Car Comparison: " << car1.name << " vs " << car2.name 
+             << string(35 - car1.name.length() - car2.name.length(), ' ') << "║\n";
+        cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+        cout << "║  1. Compare coastdown curves                                      ║\n";
+        cout << "║  2. Compare Fx vs Slip - all speeds (OLD method)                  ║\n";
+        cout << "║  3. Compare Fx vs Slip - all speeds (LOADED RADIUS)               ║\n";
+        cout << "║  4. Compare μ vs Slip - all speeds (OLD method)                   ║\n";
+        cout << "║  5. Compare μ vs Slip - all speeds (LOADED RADIUS)                ║\n";
+        cout << "║  0. Quit                                                          ║\n";
+        cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+        cout << "Choice: ";
+        
+        int choice;
+        cin >> choice;
+        cin.ignore();
+        
+        if (choice == 0) break;
+        
+        if (choice == 1) {
+            compareCoastdownPlot(car1, car2);
+        }
+        else if (choice == 2) {
+            compareFxVsSlipAllSpeeds(car1, car2);
+        }
+        else if (choice == 3) {
+            if (car1.slipRLSamples_slip.empty() && car2.slipRLSamples_slip.empty()) {
+                cout << "\nError: No loaded radius slip data available for either car.\n";
+            } else {
+                compareFxVsSlipAllSpeedsRL(car1, car2);
+            }
+        }
+        else if (choice == 4) {
+            if ((car1.slipRelSamples_Fz.empty() || car1.slipRelSamples_slip.empty()) &&
+                (car2.slipRelSamples_Fz.empty() || car2.slipRelSamples_slip.empty())) {
+                cout << "\nError: No Fz data available for either car (OLD method).\n";
+            } else {
+                compareMuVsSlipAllSpeeds(car1, car2);
+            }
+        }
+        else if (choice == 5) {
+            if ((car1.slipRLSamples_Fz.empty() || car1.slipRLSamples_slip.empty()) &&
+                (car2.slipRLSamples_Fz.empty() || car2.slipRLSamples_slip.empty())) {
+                cout << "\nError: No Fz data available for either car (LOADED RADIUS method).\n";
+            } else {
+                compareMuVsSlipAllSpeedsRL(car1, car2);
+            }
+        }
+        else {
+            cout << "Invalid choice.\n";
+        }
+        
+        cout << "\nPress Enter to continue...";
+        cin.get();
     }
 }
 
@@ -2225,66 +2821,117 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
 // =========================
 
 int main() {
-    ensureCarDataDirectory();
+ensureCarDataDirectory();
 
-    cout << "=== Slip Ratio Analysis Tool ===\n\n";
+cout << "=== Slip Ratio Analysis Tool ===\n\n";
 
-    vector<string> savedCars = listSavedCars();
+vector<string> savedCars = listSavedCars();
 
-    cout << "Available cars:\n";
+cout << "Available cars:\n";
+for (size_t i = 0; i < savedCars.size(); i++) {
+    cout << (i + 1) << " - " << savedCars[i] << "\n";
+}
+cout << (savedCars.size() + 1) << " - Add new car\n";
+cout << (savedCars.size() + 2) << " - Delete a car\n";
+cout << (savedCars.size() + 3) << " - Compare cars\n";
+cout << (savedCars.size() + 4) << " - Quit\n\n";
+
+cout << "Select option: ";
+int choice;
+cin >> choice;
+cin.ignore();
+
+if (choice == savedCars.size() + 4) {
+    cout << "Exiting...\n";
+    return 0;
+}
+
+if (choice == savedCars.size() + 2) {
+    if (savedCars.empty()) {
+        cout << "No cars to delete.\n";
+        return 0;
+    }
+
+    cout << "Select car to delete:\n";
     for (size_t i = 0; i < savedCars.size(); i++) {
         cout << (i + 1) << " - " << savedCars[i] << "\n";
     }
-    cout << (savedCars.size() + 1) << " - Add new car\n";
-    cout << (savedCars.size() + 2) << " - Delete a car\n";
-    cout << (savedCars.size() + 3) << " - Quit\n\n";
-
-    cout << "Select option: ";
-    int choice;
-    cin >> choice;
+    cout << "Choice: ";
+    int delChoice;
+    cin >> delChoice;
     cin.ignore();
 
-    if (choice == savedCars.size() + 3) {
-        cout << "Exiting...\n";
+    if (delChoice < 1 || delChoice >(int)savedCars.size()) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    cout << "Delete car '" << savedCars[delChoice - 1] << "'? (y/n): ";
+    char confirm;
+    cin >> confirm;
+
+    if (confirm == 'y' || confirm == 'Y') {
+        if (deleteCarData(savedCars[delChoice - 1])) {
+            cout << "Car deleted successfully.\n";
+        }
+        else {
+            cout << "Failed to delete car.\n";
+        }
+    }
+    return 0;
+}
+
+if (choice == savedCars.size() + 3) {
+    // COMPARE CARS
+    if (savedCars.size() < 2) {
+        cout << "Need at least 2 cars to compare.\n";
         return 0;
     }
 
-    if (choice == savedCars.size() + 2) {
-        if (savedCars.empty()) {
-            cout << "No cars to delete.\n";
-            return 0;
-        }
+    cout << "\nSelect first car:\n";
+    for (size_t i = 0; i < savedCars.size(); i++) {
+        cout << (i + 1) << " - " << savedCars[i] << "\n";
+    }
+    cout << "Choice: ";
+    int car1Choice;
+    cin >> car1Choice;
+    cin.ignore();
 
-        cout << "Select car to delete:\n";
-        for (size_t i = 0; i < savedCars.size(); i++) {
-            cout << (i + 1) << " - " << savedCars[i] << "\n";
-        }
-        cout << "Choice: ";
-        int delChoice;
-        cin >> delChoice;
-        cin.ignore();
-
-        if (delChoice < 1 || delChoice >(int)savedCars.size()) {
-            cout << "Invalid choice.\n";
-            return 1;
-        }
-
-        cout << "Delete car '" << savedCars[delChoice - 1] << "'? (y/n): ";
-        char confirm;
-        cin >> confirm;
-
-        if (confirm == 'y' || confirm == 'Y') {
-            if (deleteCarData(savedCars[delChoice - 1])) {
-                cout << "Car deleted successfully.\n";
-            }
-            else {
-                cout << "Failed to delete car.\n";
-            }
-        }
-        return 0;
+    if (car1Choice < 1 || car1Choice > (int)savedCars.size()) {
+        cout << "Invalid choice.\n";
+        return 1;
     }
 
-    CarData currentCar;
+    cout << "\nSelect second car:\n";
+    for (size_t i = 0; i < savedCars.size(); i++) {
+        if ((int)i + 1 == car1Choice) continue;  // Skip already selected car
+        cout << (i + 1) << " - " << savedCars[i] << "\n";
+    }
+    cout << "Choice: ";
+    int car2Choice;
+    cin >> car2Choice;
+    cin.ignore();
+
+    if (car2Choice < 1 || car2Choice > (int)savedCars.size() || car2Choice == car1Choice) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    CarData car1, car2;
+    if (!loadCarData(savedCars[car1Choice - 1], car1)) {
+        cout << "Failed to load first car.\n";
+        return 1;
+    }
+    if (!loadCarData(savedCars[car2Choice - 1], car2)) {
+        cout << "Failed to load second car.\n";
+        return 1;
+    }
+
+    comparisonMenu(car1, car2);
+    return 0;
+}
+
+CarData currentCar;
     bool isNewCar = (choice == savedCars.size() + 1);
 
     if (isNewCar) {
