@@ -61,7 +61,7 @@ namespace fs = std::filesystem;
 #define R_MIN_M            0.150      // clamp so you don't create unrealistic radii
 
 // NEW: Nominal tire radius for omega calculation (unloaded/free rolling radius)
-#define R_NOMINAL_M        0.228      // Nominal tire radius in meters (used for v = omega * R)
+#define R_NOMINAL_M        0.2057      // Nominal tire radius in meters (used for v = omega * R)
 
 // Slip computation guards
 #define EPS_SPEED_KPH      10        // below this vehicle speed we avoid slip ratio explosion
