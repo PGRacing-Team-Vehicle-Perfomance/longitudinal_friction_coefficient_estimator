@@ -60,6 +60,9 @@ namespace fs = std::filesystem;
 #define R_EFF_B            0.211      // intercept (m)
 #define R_MIN_M            0.150      // clamp so you don't create unrealistic radii
 
+// NEW: Nominal tire radius for omega calculation (unloaded/free rolling radius)
+#define R_NOMINAL_M        0.228      // Nominal tire radius in meters (used for v = omega * R)
+
 // Slip computation guards
 #define EPS_SPEED_KPH      10        // below this vehicle speed we avoid slip ratio explosion
 #define MIN_SPEED_FOR_FX   10        // only compute Fx/slip curves above this speed (km/h)
@@ -119,13 +122,13 @@ namespace fs = std::filesystem;
 #define WOT_MIN_ACCEL_MPS2     6.5    // Minimum acceleration for valid WOT sample (m/s²)
 
 // Binning settings
-#define SLIP_REL_BIN_W     0.01       // slip ratio bin width
+#define SLIP_REL_BIN_W     0.01       // slip ratio bin width (OLD method)
 #define SLIP_REL_MIN       -0.20
 #define SLIP_REL_MAX       10.00
 
-#define SLIP_DIFF_BIN_W    0.75       // (km/h) bin width for differential slip
-#define SLIP_DIFF_MIN      -0.5      // km/h 
-#define SLIP_DIFF_MAX      120.0      // km/h
+#define SLIP_RL_BIN_W      0.01       // slip ratio bin width (NEW loaded radius method)
+#define SLIP_RL_MIN        -0.20
+#define SLIP_RL_MAX        10.00
 
 #define SPEED_BIN_W       5        // (km/h) speed bin width for optimal slip map
 #define SPEED_MIN_BIN      0.0
@@ -135,13 +138,17 @@ namespace fs = std::filesystem;
 #define OUT_SAMPLES_FILE           "out_samples_with_fx_and_slip.csv"
 #define OUT_FX_VS_SLIP_REL_FILE    "out_fx_vs_slip_relative_bins.csv"
 #define OUT_FX_VS_SLIP_REL_CURRENT "out_fx_vs_slip_relative_bins_current.csv"
-#define OUT_FX_VS_SLIP_DIFF_FILE   "out_fx_vs_slip_differential_bins.csv"
-#define OUT_FX_VS_SLIP_DIFF_CURRENT "out_fx_vs_slip_differential_bins_current.csv"
+#define OUT_FX_VS_SLIP_RL_FILE     "out_fx_vs_slip_loaded_radius_bins.csv"
+#define OUT_FX_VS_SLIP_RL_CURRENT  "out_fx_vs_slip_loaded_radius_bins_current.csv"
 #define OUT_OPT_SLIP_VS_SPEED_FILE "out_optimal_slip_vs_speed_bins.csv"
 #define OUT_OPT_SLIP_CURRENT_FILE  "out_optimal_slip_vs_speed_bins_current.csv"
+#define OUT_OPT_SLIP_RL_VS_SPEED_FILE "out_optimal_slip_loaded_radius_vs_speed_bins.csv"
+#define OUT_OPT_SLIP_RL_CURRENT_FILE  "out_optimal_slip_loaded_radius_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
 #define OUT_3D_PLOT_DATA_FILE      "out_3d_plot_data.csv"
 #define OUT_3D_MU_PLOT_DATA_FILE   "out_3d_mu_plot_data.csv"
+#define OUT_3D_PLOT_DATA_RL_FILE   "out_3d_plot_data_loaded_radius.csv"
+#define OUT_3D_MU_PLOT_DATA_RL_FILE "out_3d_mu_plot_data_loaded_radius.csv"
 
 // Directories
 #define CAR_DATA_DIR       "car_data"
@@ -170,16 +177,17 @@ struct CarData {
     vector<double> coastdownSpeeds;
     vector<double> coastdownForces;
 
-    // RAW slip data points (speed, slip, Fx, Fz) - stores individual samples for live computation
+    // OLD METHOD: velocity-based slip ratio (v_rear/v_front - 1)
     vector<double> slipRelSamples_slip;    // slip ratio values
     vector<double> slipRelSamples_Fx;      // corresponding Fx values
     vector<double> slipRelSamples_speed;   // corresponding speed values
     vector<double> slipRelSamples_Fz;      // corresponding Fz values (rear axle)
     
-    // RAW differential slip data
-    vector<double> slipDiffSamples_slip;   // slip diff values (km/h)
-    vector<double> slipDiffSamples_Fx;     // corresponding Fx values
-    vector<double> slipDiffSamples_speed;  // corresponding speed values
+    // NEW METHOD: loaded radius slip ratio (omega_rear*R_l_rear / omega_front*R_l_front - 1)
+    vector<double> slipRLSamples_slip;     // slip ratio values (loaded radius method)
+    vector<double> slipRLSamples_Fx;       // corresponding Fx values
+    vector<double> slipRLSamples_speed;    // corresponding speed values
+    vector<double> slipRLSamples_Fz;       // corresponding Fz values (rear axle)
 };
 
 // =========================
@@ -734,7 +742,7 @@ bool loadCarData(const string& carName, CarData& car) {
         }
     }
 
-    // Read RAW slip relative data (slip, Fx, speed, Fz)
+    // Read RAW slip relative data (OLD method: slip, Fx, speed, Fz)
     if (line == "[SlipRelativeRawData]" || (getline(file, line) && line == "[SlipRelativeRawData]")) {
         while (getline(file, line) && !line.empty() && line[0] != '[') {
             auto parts = parseCSVLine(line);
@@ -757,14 +765,15 @@ bool loadCarData(const string& carName, CarData& car) {
         }
     }
 
-    // Read RAW slip differential data
-    if (line == "[SlipDifferentialRawData]" || (getline(file, line) && line == "[SlipDifferentialRawData]")) {
+    // Read RAW slip loaded radius data (NEW method: slip, Fx, speed, Fz)
+    if (line == "[SlipLoadedRadiusRawData]" || (getline(file, line) && line == "[SlipLoadedRadiusRawData]")) {
         while (getline(file, line) && !line.empty()) {
             auto parts = parseCSVLine(line);
-            if (parts.size() >= 3) {
-                car.slipDiffSamples_slip.push_back(stod(parts[0]));
-                car.slipDiffSamples_Fx.push_back(stod(parts[1]));
-                car.slipDiffSamples_speed.push_back(stod(parts[2]));
+            if (parts.size() >= 4) {
+                car.slipRLSamples_slip.push_back(stod(parts[0]));
+                car.slipRLSamples_Fx.push_back(stod(parts[1]));
+                car.slipRLSamples_speed.push_back(stod(parts[2]));
+                car.slipRLSamples_Fz.push_back(stod(parts[3]));
             }
         }
     }
@@ -790,7 +799,7 @@ bool saveCarData(const CarData& car) {
         file << car.coastdownSpeeds[i] << "," << car.coastdownForces[i] << "\n";
     }
 
-    // Save RAW slip relative data (slip, Fx, speed, Fz)
+    // Save RAW slip relative data (OLD method: slip, Fx, speed, Fz)
     file << "[SlipRelativeRawData]\n";
     for (size_t i = 0; i < car.slipRelSamples_slip.size(); i++) {
         file << car.slipRelSamples_slip[i] << ","
@@ -799,12 +808,13 @@ bool saveCarData(const CarData& car) {
             << car.slipRelSamples_Fz[i] << "\n";
     }
 
-    // Save RAW slip differential data
-    file << "[SlipDifferentialRawData]\n";
-    for (size_t i = 0; i < car.slipDiffSamples_slip.size(); i++) {
-        file << car.slipDiffSamples_slip[i] << ","
-            << car.slipDiffSamples_Fx[i] << ","
-            << car.slipDiffSamples_speed[i] << "\n";
+    // Save RAW slip loaded radius data (NEW method: slip, Fx, speed, Fz)
+    file << "[SlipLoadedRadiusRawData]\n";
+    for (size_t i = 0; i < car.slipRLSamples_slip.size(); i++) {
+        file << car.slipRLSamples_slip[i] << ","
+            << car.slipRLSamples_Fx[i] << ","
+            << car.slipRLSamples_speed[i] << ","
+            << car.slipRLSamples_Fz[i] << "\n";
     }
 
     file.close();
@@ -876,14 +886,17 @@ void mergeSlipData(CarData& existingCar,
                                          newFz.begin(), newFz.end());
 }
 
-void mergeSlipDiffData(CarData& existingCar,
-                       const vector<double>& newSlipDiff, const vector<double>& newFx, const vector<double>& newSpeed) {
-    existingCar.slipDiffSamples_slip.insert(existingCar.slipDiffSamples_slip.end(),
-                                            newSlipDiff.begin(), newSlipDiff.end());
-    existingCar.slipDiffSamples_Fx.insert(existingCar.slipDiffSamples_Fx.end(),
-                                          newFx.begin(), newFx.end());
-    existingCar.slipDiffSamples_speed.insert(existingCar.slipDiffSamples_speed.end(),
-                                             newSpeed.begin(), newSpeed.end());
+void mergeSlipRLData(CarData& existingCar,
+                     const vector<double>& newSlipRL, const vector<double>& newFx,
+                     const vector<double>& newSpeed, const vector<double>& newFz) {
+    existingCar.slipRLSamples_slip.insert(existingCar.slipRLSamples_slip.end(),
+                                          newSlipRL.begin(), newSlipRL.end());
+    existingCar.slipRLSamples_Fx.insert(existingCar.slipRLSamples_Fx.end(),
+                                        newFx.begin(), newFx.end());
+    existingCar.slipRLSamples_speed.insert(existingCar.slipRLSamples_speed.end(),
+                                           newSpeed.begin(), newSpeed.end());
+    existingCar.slipRLSamples_Fz.insert(existingCar.slipRLSamples_Fz.end(),
+                                        newFz.begin(), newFz.end());
 }
 
 // Add this interpolation helper function before the FileData struct (around line 720)
@@ -1369,6 +1382,133 @@ void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<
 }
 
 // =========================
+// Generate Python Plot Script for Loaded Radius Method at Specific Speed
+// =========================
+
+void generatePythonPlotScriptRL(const vector<vector<double>>& sumFxRL, const vector<vector<int>>& cntFxRL,
+                                 int nSpeedBins, int nRLBins, double targetSpeed, const string& carName) {
+    // Find closest speed bin
+    int targetSpeedBin = (int)round((targetSpeed - SPEED_MIN_BIN) / SPEED_BIN_W);
+    
+    if (targetSpeedBin < 0 || targetSpeedBin >= nSpeedBins) {
+        cout << "Error: Speed " << targetSpeed << " km/h is out of range (" 
+             << SPEED_MIN_BIN << "-" << SPEED_MAX_BIN << " km/h)\n";
+        return;
+    }
+    
+    double actualSpeed = SPEED_MIN_BIN + (targetSpeedBin + 0.5) * SPEED_BIN_W;
+    
+    // Collect data for this speed bin
+    vector<double> slipValues;
+    vector<double> fxValues;
+    vector<int> counts;
+    
+    for (int sb = 0; sb < nRLBins; sb++) {
+        if (cntFxRL[targetSpeedBin][sb] > 0) {
+            double slip = SLIP_RL_MIN + (sb + 0.5) * SLIP_RL_BIN_W;
+            double fx = sumFxRL[targetSpeedBin][sb] / cntFxRL[targetSpeedBin][sb];
+            slipValues.push_back(slip);
+            fxValues.push_back(fx);
+            counts.push_back(cntFxRL[targetSpeedBin][sb]);
+        }
+    }
+    
+    if (slipValues.empty()) {
+        cout << "No data available for speed ~" << actualSpeed << " km/h (loaded radius method)\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_fx_vs_slip_loaded_radius_" + to_string((int)actualSpeed) + "kph.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "# Data (Loaded Radius Method)\n";
+    pyScript << "slip_ratio = [";
+    for (size_t i = 0; i < slipValues.size(); i++) {
+        pyScript << slipValues[i];
+        if (i < slipValues.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "fx_N = [";
+    for (size_t i = 0; i < fxValues.size(); i++) {
+        pyScript << fxValues[i];
+        if (i < fxValues.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "sample_count = [";
+    for (size_t i = 0; i < counts.size(); i++) {
+        pyScript << counts[i];
+        if (i < counts.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Find peak
+    auto maxIt = max_element(fxValues.begin(), fxValues.end());
+    size_t maxIdx = distance(fxValues.begin(), maxIt);
+    
+    pyScript << "# Create figure with two subplots\n";
+    pyScript << "fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))\n\n";
+    
+    pyScript << "# Main plot: Fx vs Slip Ratio (Loaded Radius)\n";
+    pyScript << "ax1.plot(slip_ratio, fx_N, 'b-', linewidth=2, marker='o', markersize=6, label='Longitudinal Force')\n";
+    pyScript << "ax1.axvline(x=" << slipValues[maxIdx] << ", color='r', linestyle='--', alpha=0.7, label='Peak Fx')\n";
+    pyScript << "ax1.axhline(y=" << *maxIt << ", color='r', linestyle='--', alpha=0.7)\n";
+    pyScript << "ax1.grid(True, alpha=0.3)\n";
+    pyScript << "ax1.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_title('Fx vs Slip Ratio (Loaded Radius) at " << fixed << setprecision(1) << actualSpeed 
+             << " km/h - " << carName << "', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax1.legend(fontsize=10)\n";
+    pyScript << "ax1.text(0.02, 0.98, f'Peak: {" << *maxIt << ":.0f} N @ slip ratio {" 
+             << slipValues[maxIdx] << ":.3f}', transform=ax1.transAxes, fontsize=10, verticalalignment='top', "
+             << "bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))\n\n";
+    
+    pyScript << "# Secondary plot: Sample count per bin\n";
+    pyScript << "ax2.bar(slip_ratio, sample_count, width=" << SLIP_RL_BIN_W * 0.8 
+             << ", color='steelblue', alpha=0.7, edgecolor='black')\n";
+    pyScript << "ax2.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_ylabel('Sample Count', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.set_title('Data Point Distribution', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax2.grid(True, alpha=0.3, axis='y')\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    
+    // Save to file
+    string imageName = "plot_fx_vs_slip_loaded_radius_" + to_string((int)actualSpeed) + "kph.png";
+    pyScript << "plt.savefig('" << imageName << "', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: " << imageName << "')\n\n";
+    
+    pyScript << "# Display the plot\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "✓ Plot will be saved as: " << imageName << "\n\n";
+    
+    // Try to execute Python script
+    cout << "Attempting to generate plot...\n";
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script (Python may not be in PATH).\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
 // Generate 3D Scatter Plot (Fx vs Speed vs Slip)
 // =========================
 void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
@@ -1616,19 +1756,227 @@ void generate3DMuScatterPlot(const string& carName,
 }
 
 // =========================
+// Generate 3D Scatter Plot - LOADED RADIUS (Fx vs Speed vs Slip)
+// =========================
+void generate3DScatterPlotRL(const string& carName,
+                              const vector<double>& rawSpeeds, const vector<double>& rawSlips,
+                              const vector<double>& rawFx) {
+    
+    string csvFilename = OUT_3D_PLOT_DATA_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "speed_kph,slip_ratio_loaded_radius,Fx_N\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSpeeds.size(); i++) {
+        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) || !isfinite(rawFx[i])) continue;
+        
+        csv << fixed << setprecision(6) 
+            << rawSpeeds[i] << "," << rawSlips[i] << "," << rawFx[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported (loaded radius): " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_scatter_fx_speed_slip_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Fx vs Speed vs Slip Ratio (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "Slip calculation: (omega_rear * R_l_rear) / (omega_front * R_l_front) - 1\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "speeds = df['speed_kph'].values\n";
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "fx = df['Fx_N'].values\n\n";
+    
+    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(speeds, slips, fx, c=fx, cmap='viridis', "
+             << "s=2, alpha=1.0, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Fx vs Speed vs Slip (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_scatter_fx_speed_slip_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_scatter_fx_speed_slip_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Scatter Plot - LOADED RADIUS (μ vs Speed vs Slip)
+// =========================
+void generate3DMuScatterPlotRL(const string& carName,
+                                const vector<double>& rawSpeeds, const vector<double>& rawSlips,
+                                const vector<double>& rawFx, const vector<double>& rawFz) {
+    
+    string csvFilename = OUT_3D_MU_PLOT_DATA_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "speed_kph,slip_ratio_loaded_radius,mu,Fx_N,Fz_N\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSpeeds.size(); i++) {
+        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) ||
+            !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
+        if (rawFz[i] < 100.0) continue;
+        
+        double mu = rawFx[i] / rawFz[i];
+        
+        csv << fixed << setprecision(6)
+            << rawSpeeds[i] << "," << rawSlips[i] << ","
+            << mu << "," << rawFx[i] << "," << rawFz[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ μ CSV data exported (loaded radius): " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_scatter_mu_speed_slip_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: μ vs Speed vs Slip (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "speeds = df['speed_kph'].values\n";
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "mu = df['mu'].values\n\n";
+    
+    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(speeds, slips, mu, c=mu, cmap='plasma', "
+        << "s=2, alpha=1.0, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: μ vs Speed vs Slip (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+        << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_scatter_mu_speed_slip_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_scatter_mu_speed_slip_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " + scriptName << "\n";
+    }
+}
+
+// =========================
 // Interactive Plot Menu (Updated)
 // =========================
 
 void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
-                         int nSpeedBins, int nRelBins, const CarData& car) {
+                         const vector<vector<double>>& sumFxRL, const vector<vector<int>>& cntFxRL,
+                         int nSpeedBins, int nRelBins, int nRLBins, const CarData& car) {
     while (true) {
         cout << "\n╔════════════════════════════════════════════════════════════╗\n";
         cout << "║          Interactive Fx vs Slip Plotter                   ║\n";
         cout << "╠════════════════════════════════════════════════════════════╣\n";
         cout << "║  Options:                                                  ║\n";
-        cout << "║  1. Plot Fx vs Slip at specific speed                     ║\n";
-        cout << "║  2. Generate 3D scatter plot (Fx vs Speed vs Slip)        ║\n";
-        cout << "║  3. Generate 3D scatter plot (μ vs Speed vs Slip)         ║\n";
+        cout << "║  1. Plot Fx vs Slip at specific speed (OLD method)       ║\n";
+        cout << "║  2. Plot Fx vs Slip at specific speed (LOADED RADIUS)    ║\n";
+        cout << "║  3. Generate 3D scatter plot (Fx, OLD method)             ║\n";
+        cout << "║  4. Generate 3D scatter plot (μ, OLD method)              ║\n";
+        cout << "║  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          ║\n";
+        cout << "║  6. Generate 3D scatter plot (μ, LOADED RADIUS)           ║\n";
         cout << "║  0. Exit plotter                                           ║\n";
         cout << "╚════════════════════════════════════════════════════════════╝\n";
         cout << "Choice: ";
@@ -1663,16 +2011,52 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
             generatePythonPlotScript(sumFx, cntFx, nSpeedBins, nRelBins, querySpeed, car.name);
         }
         else if (menuChoice == 2) {
+            if (car.slipRLSamples_slip.empty()) {
+                cout << "\nError: No loaded radius slip data available. Please reprocess input files.\n";
+            } else {
+                cout << "\nEnter speed in km/h (valid range: " << SPEED_MIN_BIN << " - " << SPEED_MAX_BIN << " km/h): ";
+                double querySpeed;
+                cin >> querySpeed;
+                
+                if (cin.fail()) {
+                    cin.clear();
+                    cin.ignore(10000, '\n');
+                    cout << "Invalid input.\n";
+                    continue;
+                }
+                
+                generatePythonPlotScriptRL(sumFxRL, cntFxRL, nSpeedBins, nRLBins, querySpeed, car.name);
+            }
+        }
+        else if (menuChoice == 3) {
             generate3DScatterPlot(sumFx, cntFx, nSpeedBins, nRelBins, car.name, 
                                   car.slipRelSamples_speed, car.slipRelSamples_slip, car.slipRelSamples_Fx);
         }
-        else if (menuChoice == 3) {
+        else if (menuChoice == 4) {
             if (car.slipRelSamples_Fz.empty()) {
-                cout << "\nError: No Fz data available. Please reprocess input files to generate Fz data.\n";
+                cout << "\nError: No Fz data available for OLD method.\n";
             } else {
                 generate3DMuScatterPlot(car.name, 
                                         car.slipRelSamples_speed, car.slipRelSamples_slip, 
                                         car.slipRelSamples_Fx, car.slipRelSamples_Fz);
+            }
+        }
+        else if (menuChoice == 5) {
+            if (car.slipRLSamples_slip.empty()) {
+                cout << "\nError: No loaded radius slip data available. Please reprocess input files.\n";
+            } else {
+                generate3DScatterPlotRL(car.name,
+                                        car.slipRLSamples_speed, car.slipRLSamples_slip,
+                                        car.slipRLSamples_Fx);
+            }
+        }
+        else if (menuChoice == 6) {
+            if (car.slipRLSamples_Fz.empty()) {
+                cout << "\nError: No Fz data available for LOADED RADIUS method.\n";
+            } else {
+                generate3DMuScatterPlotRL(car.name,
+                                          car.slipRLSamples_speed, car.slipRLSamples_slip,
+                                          car.slipRLSamples_Fx, car.slipRLSamples_Fz);
             }
         }
         else {
@@ -1780,14 +2164,15 @@ int main() {
         cout << "Based on " << currentCar.roadLoad.numPoints << " coastdown points (";
         cout << currentCar.coastdownSpeeds.size() << " raw points stored)\n";
         cout << "Last updated: " << currentCar.roadLoad.timestamp << "\n";
-        cout << "Slip relative data: " << currentCar.slipRelSamples_slip.size() << " raw samples\n";
-        cout << "Slip differential data: " << currentCar.slipDiffSamples_slip.size() << " raw samples\n\n";
+        cout << "Slip relative data (OLD): " << currentCar.slipRelSamples_slip.size() << " raw samples\n";
+        cout << "Slip loaded radius data (NEW): " << currentCar.slipRLSamples_slip.size() << " raw samples\n\n";
 
         // =========================
         // OPTION TO USE STORED DATA OR PROCESS NEW FILES
         // =========================
         
-        bool hasStoredSlipData = (currentCar.slipRelSamples_slip.size() >= 50);
+        bool hasStoredSlipData = (currentCar.slipRelSamples_slip.size() >= 50 || 
+                                  currentCar.slipRLSamples_slip.size() >= 50);
         
         if (hasStoredSlipData) {
             cout << "╔════════════════════════════════════════════════════════════════════╗\n";
@@ -1804,13 +2189,18 @@ int main() {
             cin.ignore();
             
             if (actionChoice == 1) {
-                // Build 2D grid from stored data and enter plotter
+                // Build 2D grids from stored data and enter plotter
                 int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
                 int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                int nRLBins = (int)ceil((SLIP_RL_MAX - SLIP_RL_MIN) / SLIP_RL_BIN_W);
                 
                 vector<vector<double>> sumFxStored(nSpeedBins, vector<double>(nRelBins, 0.0));
                 vector<vector<int>> cntFxStored(nSpeedBins, vector<int>(nRelBins, 0));
                 
+                vector<vector<double>> sumFxRLStored(nSpeedBins, vector<double>(nRLBins, 0.0));
+                vector<vector<int>> cntFxRLStored(nSpeedBins, vector<int>(nRLBins, 0));
+                
+                // Build OLD method grid
                 for (size_t i = 0; i < currentCar.slipRelSamples_slip.size(); i++) {
                     double v = currentCar.slipRelSamples_speed[i];
                     double s = currentCar.slipRelSamples_slip[i];
@@ -1830,10 +2220,32 @@ int main() {
                     cntFxStored[vb][sb] += 1;
                 }
                 
-                cout << "\nBuilt 2D grid from " << currentCar.slipRelSamples_slip.size() 
-                     << " stored samples.\n";
+                // Build NEW loaded radius method grid
+                for (size_t i = 0; i < currentCar.slipRLSamples_slip.size(); i++) {
+                    double v = currentCar.slipRLSamples_speed[i];
+                    double s = currentCar.slipRLSamples_slip[i];
+                    double Fx = currentCar.slipRLSamples_Fx[i];
+                    
+                    if (!isfinite(v) || !isfinite(s) || !isfinite(Fx)) continue;
+                    if (v < SPEED_MIN_BIN || v >= SPEED_MAX_BIN) continue;
+                    if (s < SLIP_RL_MIN || s >= SLIP_RL_MAX) continue;
+                    
+                    int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+                    int sb = (int)floor((s - SLIP_RL_MIN) / SLIP_RL_BIN_W);
+                    
+                    if (vb < 0 || vb >= nSpeedBins) continue;
+                    if (sb < 0 || sb >= nRLBins) continue;
+                    
+                    sumFxRLStored[vb][sb] += Fx;
+                    cntFxRLStored[vb][sb] += 1;
+                }
                 
-                interactivePlotMenu(sumFxStored, cntFxStored, nSpeedBins, nRelBins, currentCar);
+                cout << "\nBuilt 2D grids from stored samples:\n";
+                cout << "  OLD method: " << currentCar.slipRelSamples_slip.size() << " samples\n";
+                cout << "  NEW method: " << currentCar.slipRLSamples_slip.size() << " samples\n";
+                
+                interactivePlotMenu(sumFxStored, cntFxStored, sumFxRLStored, cntFxRLStored,
+                                    nSpeedBins, nRelBins, nRLBins, currentCar);
                 
                 cout << "\nExiting...\n";
                 return 0;
@@ -1895,7 +2307,6 @@ int main() {
 
     // Storage for all-files mode
     vector<double> allFilesCoastV, allFilesCoastF;
-    vector<double> allFilesWotSlipRel, allFilesWotSlipDiff, allFilesWotFx, allFilesWotSpeed;
     
     // Per-file temporary storage (for WOT reprocessing after coastdown fit)
     struct FileData {
@@ -2401,21 +2812,26 @@ int main() {
 
         int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
         int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+        int nRLBins = (int)ceil((SLIP_RL_MAX - SLIP_RL_MIN) / SLIP_RL_BIN_W);
 
         vector<vector<double>> sumFxCombined(nSpeedBins, vector<double>(nRelBins, 0.0));
         vector<vector<int>> cntFxCombined(nSpeedBins, vector<int>(nRelBins, 0));
+        
+        vector<vector<double>> sumFxRLCombined(nSpeedBins, vector<double>(nRLBins, 0.0));
+        vector<vector<int>> cntFxRLCombined(nSpeedBins, vector<int>(nRLBins, 0));
 
         // Open output files
         ofstream outSamples(OUT_SAMPLES_FILE);
         ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
         ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
-        ofstream outSlipDiffBins(OUT_FX_VS_SLIP_DIFF_FILE);
-        ofstream outSlipDiffCurrent(OUT_FX_VS_SLIP_DIFF_CURRENT);
+        ofstream outSlipRLBins(OUT_FX_VS_SLIP_RL_FILE);
+        ofstream outSlipRLCurrent(OUT_FX_VS_SLIP_RL_CURRENT);
         ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
         ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
-        ofstream out3DPlotData(OUT_3D_PLOT_DATA_FILE);
+        ofstream outOptSlipRLSpeed(OUT_OPT_SLIP_RL_VS_SPEED_FILE);
+        ofstream outOptSlipRLCurrent(OUT_OPT_SLIP_RL_CURRENT_FILE);
 
-        outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_differential_kph,"
+        outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_loaded_radius,"
                    << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_road_N,Fx_est_N\n";
 
         int totalWotAccepted = 0;
@@ -2427,9 +2843,8 @@ int main() {
                 cout << "Processing WOT from: " << fd.filename << "\n";
             }
 
-            vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed;
-            vector<double> fileWotSlipDiff;
-            vector<double> fileWotFz;
+            vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz;
+            vector<double> fileWotSlipRL;  // NEW: loaded radius slip
 
             // Initialize retrospective filter for WOT (if in auto mode)
             RetrospectiveGearFilter wotGearFilter(
@@ -2441,15 +2856,15 @@ int main() {
             // Store potential WOT samples with their indices
             vector<size_t> potentialWotIndices;
             struct PotentialSample {
-                double slipRel, fx, speed, fz, slipDiff;
-                bool hasSlipRel, hasSlipDiff;
+                double slipRel, slipRL, fx, speed, fz;
+                bool hasSlipRel, hasSlipRL;
             };
             vector<PotentialSample> potentialSamples;
 
             for (size_t i = 0; i < fd.t_s.size(); i++) {
                 double ax = fd.ax_mps2[i];
                 double v = 0, vF = 0, vR = 0;
-                double slipRel = NAN, slipDiff = NAN;
+                double slipRel = NAN, slipRL = NAN;
 
                 // Calculate speeds from wheel speed inputs
                 if (fd.hasWheelSpeeds) {
@@ -2460,11 +2875,11 @@ int main() {
                     // Vehicle speed for aero = front wheels (non-driven)
                     v = vF;
                     
-                    // Slip ratio = (v_rear / v_front) - 1, directly from original speeds
+                    // OLD METHOD: Slip ratio = (v_rear / v_front) - 1
                     if (vF > EPS_SPEED_KPH) {
                         slipRel = (vR / vF) - 1.0;
                     }
-                    slipDiff = vR - vF;
+                    
                 } else {
                     v = fd.gps_speed_kph[i];
                     vF = v;
@@ -2472,21 +2887,35 @@ int main() {
                     // No slip calculation possible without wheel speeds
                 }
 
-                // Calculate load transfer with downforce
+                // Calculate load transfer with downforce (used for both slip methods and Fx calculation)
                 double F_downforce = calcDownforceTotal(v);
                 double F_down_front = F_downforce * (1.0 - AERO_DIST);
                 double F_down_rear = F_downforce * AERO_DIST;
 
                 double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
-                 - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
+                           - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
                 double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
-                 + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
+                           + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
                 fzF = max(0.0, fzF);
                 fzR = max(0.0, fzR);
 
+                // Calculate effective (loaded) radii
                 double rf = calcEffectiveRadius(fzF * 0.5);
-                double rr_eff = calcEffectiveRadius(fzR * 0.5);
+                double rr = calcEffectiveRadius(fzR * 0.5);
 
+                // NEW METHOD: Loaded radius slip ratio (only if we have wheel speeds)
+                if (fd.hasWheelSpeeds) {
+                    // Extract rotational velocities (omega = v / R_nominal)
+                    double omega_front = (vF * KPH_TO_MPS) / R_NOMINAL_M;  // rad/s
+                    double omega_rear = (vR * KPH_TO_MPS) / R_NOMINAL_M;   // rad/s
+                    
+                    // Calculate loaded radius slip ratio
+                    if (omega_front > (EPS_SPEED_KPH * KPH_TO_MPS / R_NOMINAL_M)) {
+                        slipRL = (omega_rear * rr) / (omega_front * rf) - 1.0;
+                    }
+                }
+
+                // Calculate road load and longitudinal force
                 double Froad;
                 if (USE_KNOWN_DRAG) {
                     Froad = A + B * vF + calcDragForce(vF);
@@ -2499,8 +2928,8 @@ int main() {
                 string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
                 outSamples << shortFilename << "," << fd.t_s[i] << "," << fd.tps[i] << ","
                    << (ax / G_MPS2) << "," << vF << "," << vR << ","
-                   << slipRel << "," << slipDiff << ","
-                   << fzF << "," << fzR << "," << rf << "," << rr_eff << ","
+                   << slipRel << "," << slipRL << ","
+                   << fzF << "," << fzR << "," << rf << "," << rr << ","
                    << Froad << "," << Fx << "\n";
 
                 // Check if sample meets basic WOT criteria
@@ -2518,12 +2947,12 @@ int main() {
                         // Store sample temporarily
                         PotentialSample ps;
                         ps.slipRel = slipRel;
+                        ps.slipRL = slipRL;
                         ps.fx = Fx;
                         ps.speed = vF;
                         ps.fz = fzR;
-                        ps.slipDiff = slipDiff;
                         ps.hasSlipRel = isfinite(slipRel);
-                        ps.hasSlipDiff = isfinite(slipDiff);
+                        ps.hasSlipRL = isfinite(slipRL);
                         potentialSamples.push_back(ps);
                         
                         // Add to filter and get released indices
@@ -2537,6 +2966,7 @@ int main() {
                         for (size_t releasedIdx : released) {
                             const auto& releasedSample = potentialSamples[releasedIdx];
                             
+                            // OLD method
                             if (releasedSample.hasSlipRel) {
                                 fileWotSlipRel.push_back(releasedSample.slipRel);
                                 fileWotFx.push_back(releasedSample.fx);
@@ -2544,7 +2974,7 @@ int main() {
                                 fileWotFz.push_back(releasedSample.fz);
                                 totalWotAccepted++;
                                 
-                                // Add to 2D grid
+                                // Add to 2D grid - OLD method
                                 double v = releasedSample.speed;
                                 double s = releasedSample.slipRel;
                                 if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
@@ -2558,8 +2988,22 @@ int main() {
                                 }
                             }
                             
-                            if (releasedSample.hasSlipDiff) {
-                                fileWotSlipDiff.push_back(releasedSample.slipDiff);
+                            // NEW loaded radius method
+                            if (releasedSample.hasSlipRL) {
+                                fileWotSlipRL.push_back(releasedSample.slipRL);
+                                
+                                // Add to 2D grid - NEW method
+                                double v = releasedSample.speed;
+                                double s = releasedSample.slipRL;
+                                if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
+                                    s >= SLIP_RL_MIN && s < SLIP_RL_MAX) {
+                                    int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+                                    int sb = (int)floor((s - SLIP_RL_MIN) / SLIP_RL_BIN_W);
+                                    if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRLBins) {
+                                        sumFxRLCombined[vb][sb] += releasedSample.fx;
+                                        cntFxRLCombined[vb][sb] += 1;
+                                    }
+                                }
                             }
                         }
                         
@@ -2575,27 +3019,42 @@ int main() {
                             fd.hasGear
                         );
                         
-                        if (!rejectGear && isfinite(slipRel)) {
-                            fileWotSlipRel.push_back(slipRel);
-                            fileWotFx.push_back(Fx);
-                            fileWotSpeed.push_back(vF);
-                            fileWotFz.push_back(fzR);
-                            totalWotAccepted++;
+                        if (!rejectGear) {
+                            // OLD method
+                            if (isfinite(slipRel)) {
+                                fileWotSlipRel.push_back(slipRel);
+                                fileWotFx.push_back(Fx);
+                                fileWotSpeed.push_back(vF);
+                                fileWotFz.push_back(fzR);
+                                totalWotAccepted++;
 
-                            // Add to combined 2D grid
-                            if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
-                                slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
-                                int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
-                                int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-                                if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
-                                    sumFxCombined[vb][sb] += Fx;
-                                    cntFxCombined[vb][sb] += 1;
+                                // Add to combined 2D grid - OLD method
+                                if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
+                                    slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
+                                    int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
+                                    int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                                    if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+                                        sumFxCombined[vb][sb] += Fx;
+                                        cntFxCombined[vb][sb] += 1;
+                                    }
                                 }
                             }
-                        }
 
-                        if (!rejectGear && isfinite(slipDiff)) {
-                            fileWotSlipDiff.push_back(slipDiff);
+                            // NEW loaded radius method
+                            if (isfinite(slipRL)) {
+                                fileWotSlipRL.push_back(slipRL);
+                                
+                                // Add to combined 2D grid - NEW method
+                                if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
+                                    slipRL >= SLIP_RL_MIN && slipRL < SLIP_RL_MAX) {
+                                    int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
+                                    int sb = (int)floor((slipRL - SLIP_RL_MIN) / SLIP_RL_BIN_W);
+                                    if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRLBins) {
+                                        sumFxRLCombined[vb][sb] += Fx;
+                                        cntFxRLCombined[vb][sb] += 1;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2607,6 +3066,7 @@ int main() {
                 for (size_t idx : remaining) {
                     const auto& sample = potentialSamples[idx];
                     
+                    // OLD method
                     if (sample.hasSlipRel) {
                         fileWotSlipRel.push_back(sample.slipRel);
                         fileWotFx.push_back(sample.fx);
@@ -2614,7 +3074,7 @@ int main() {
                         fileWotFz.push_back(sample.fz);
                         totalWotAccepted++;
                         
-                        // Add to 2D grid
+                        // Add to 2D grid - OLD method
                         double v = sample.speed;
                         double s = sample.slipRel;
                         if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
@@ -2628,37 +3088,55 @@ int main() {
                         }
                     }
                     
-                    if (sample.hasSlipDiff) {
-                        fileWotSlipDiff.push_back(sample.slipDiff);
+                    // NEW loaded radius method
+                    if (sample.hasSlipRL) {
+                        fileWotSlipRL.push_back(sample.slipRL);
+                        
+                        // Add to 2D grid - NEW method
+                        double v = sample.speed;
+                        double s = sample.slipRL;
+                        if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
+                            s >= SLIP_RL_MIN && s < SLIP_RL_MAX) {
+                            int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+                            int sb = (int)floor((s - SLIP_RL_MIN) / SLIP_RL_BIN_W);
+                            if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRLBins) {
+                                sumFxRLCombined[vb][sb] += sample.fx;
+                                cntFxRLCombined[vb][sb] += 1;
+                            }
+                        }
                     }
                 }
             }
 
-    // Merge into car data
+    // Merge into car data - OLD method
     mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
     
-    // Create aligned diff data for merge
-    vector<double> alignedDiffFx(fileWotSlipDiff.size());
-    vector<double> alignedDiffSpeed(fileWotSlipDiff.size());
-    size_t diffIdx = 0;
-    for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
-        if (fd.tps[i] >= TPS_WOT_MIN) {
-            double vF = fd.hasWheelSpeeds ? 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]) : fd.gps_speed_kph[i];
-            if (vF >= MIN_SPEED_FOR_FX) {
-                double Froad = A + B * vF + C * vF * vF;
-                double Fx = m_eq * fd.ax_mps2[i] + Froad;
-                if (isfinite(Fx)) {
-                    alignedDiffFx[diffIdx] = Fx;
-                    alignedDiffSpeed[diffIdx] = vF;
-                    diffIdx++;
-                }
-            }
+    // Merge into car data - NEW loaded radius method
+    // Need to align Fx, Speed, Fz with slipRL samples
+    vector<double> alignedRLFx, alignedRLSpeed, alignedRLFz;
+    if (fileWotSlipRL.size() == fileWotSlipRel.size()) {
+        // They should be same size if both methods succeeded
+        alignedRLFx = fileWotFx;
+        alignedRLSpeed = fileWotSpeed;
+        alignedRLFz = fileWotFz;
+    } else {
+        // In case of mismatch, we need to re-align
+        // This shouldn't happen normally, but handle gracefully
+        alignedRLFx.resize(fileWotSlipRL.size());
+        alignedRLSpeed.resize(fileWotSlipRL.size());
+        alignedRLFz.resize(fileWotSlipRL.size());
+        size_t minSize = min(fileWotSlipRL.size(), fileWotFx.size());
+        for (size_t i = 0; i < minSize; i++) {
+            alignedRLFx[i] = fileWotFx[i];
+            alignedRLSpeed[i] = fileWotSpeed[i];
+            alignedRLFz[i] = fileWotFz[i];
         }
     }
-    mergeSlipDiffData(currentCar, fileWotSlipDiff, alignedDiffFx, alignedDiffSpeed);
+    mergeSlipRLData(currentCar, fileWotSlipRL, alignedRLFx, alignedRLSpeed, alignedRLFz);
 
     if (processAllFiles) {
-        cout << "  -> " << fileWotSlipRel.size() << " WOT samples\n";
+        cout << "  -> " << fileWotSlipRel.size() << " WOT samples (OLD method)\n";
+        cout << "  -> " << fileWotSlipRL.size() << " WOT samples (NEW loaded radius method)\n";
     }
     }
     
@@ -2666,7 +3144,7 @@ int main() {
     // WRITE OUTPUT FILES
     // =========================
 
-    // Slip relative bins (combined)
+    // Slip relative bins (OLD method - combined)
     vector<BinStats> slipRelStatsCombined = computeBinnedStats(
         currentCar.slipRelSamples_slip, currentCar.slipRelSamples_Fx,
         SLIP_REL_MIN, SLIP_REL_MAX, SLIP_REL_BIN_W);
@@ -2680,21 +3158,21 @@ int main() {
         }
     }
 
-    // Slip differential bins (combined)
-    vector<BinStats> slipDiffStatsCombined = computeBinnedStats(
-        currentCar.slipDiffSamples_slip, currentCar.slipDiffSamples_Fx,
-        SLIP_DIFF_MIN, SLIP_DIFF_MAX, SLIP_DIFF_BIN_W);
+    // Slip loaded radius bins (NEW method - combined)
+    vector<BinStats> slipRLStatsCombined = computeBinnedStats(
+        currentCar.slipRLSamples_slip, currentCar.slipRLSamples_Fx,
+        SLIP_RL_MIN, SLIP_RL_MAX, SLIP_RL_BIN_W);
 
-    outSlipDiffBins << "slip_diff_bin_center_kph,mean_Fx_N,std_Fx_N,count\n";
-    for (const auto& stat : slipDiffStatsCombined) {
+    outSlipRLBins << "slip_rl_bin_center,mean_Fx_N,std_Fx_N,count\n";
+    for (const auto& stat : slipRLStatsCombined) {
         if (stat.count == 0) {
-            outSlipDiffBins << stat.center << ",,,0\n";
+            outSlipRLBins << stat.center << ",,,0\n";
         } else {
-            outSlipDiffBins << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
+            outSlipRLBins << stat.center << "," << stat.mean << "," << stat.stdDev << "," << stat.count << "\n";
         }
     }
 
-    // Optimal slip vs speed
+    // Optimal slip vs speed (OLD method)
     outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
     for (int vb = 0; vb < nSpeedBins; vb++) {
         double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
@@ -2718,25 +3196,56 @@ int main() {
             outOptSlipSpeed << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
         }
     }
+    
+    // Optimal slip vs speed (NEW loaded radius method)
+    outOptSlipRLSpeed << "speed_bin_center_kph,optimal_slip_rl,mean_Fx_at_opt_N,count_at_opt\n";
+    for (int vb = 0; vb < nSpeedBins; vb++) {
+        double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
+        double bestMean = -1e100;
+        double bestSlip = NAN;
+        int bestCount = 0;
+
+        for (int sb = 0; sb < nRLBins; sb++) {
+            if (cntFxRLCombined[vb][sb] == 0) continue;
+            double mean = sumFxRLCombined[vb][sb] / cntFxRLCombined[vb][sb];
+            if (mean > bestMean) {
+                bestMean = mean;
+                bestSlip = SLIP_RL_MIN + (sb + 0.5) * SLIP_RL_BIN_W;
+                bestCount = cntFxRLCombined[vb][sb];
+            }
+        }
+
+        if (!isfinite(bestSlip)) {
+            outOptSlipRLSpeed << vCenter << ",,,0\n";
+        } else {
+            outOptSlipRLSpeed << vCenter << "," << bestSlip << "," << bestMean << "," << bestCount << "\n";
+        }
+    }
 
     outSamples.close();
     outSlipRelBins.close();
     outSlipRelCurrent.close();
-    outSlipDiffBins.close();
-    outSlipDiffCurrent.close();
+    outSlipRLBins.close();
+    outSlipRLCurrent.close();
     outOptSlipSpeed.close();
     outOptSlipCurrent.close();
+    outOptSlipRLSpeed.close();
+    outOptSlipRLCurrent.close();
 
     // =========================
     // INTERACTIVE PLOT MENU (available after single file OR all-files)
     // =========================
 
-    bool hasSufficientData = (currentCar.slipRelSamples_slip.size() >= 10);
+    bool hasSufficientData = (currentCar.slipRelSamples_slip.size() >= 10 || 
+                              currentCar.slipRLSamples_slip.size() >= 10);
     
     if (hasSufficientData) {
         cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-        cout << "║  Analysis complete! " << currentCar.slipRelSamples_slip.size() 
-             << " total slip samples available.          ║\n";
+        cout << "║  Analysis complete!                                                ║\n";
+        cout << "║  OLD method: " << currentCar.slipRelSamples_slip.size() 
+             << " samples                                       ║\n";
+        cout << "║  NEW method: " << currentCar.slipRLSamples_slip.size() 
+             << " samples                                       ║\n";
         cout << "║  Would you like to enter the interactive plotter?                 ║\n";
         cout << "╚════════════════════════════════════════════════════════════════════╝\n";
         cout << "Enter interactive plotter? (y/n): ";
@@ -2746,7 +3255,8 @@ int main() {
         cin.ignore();
         
         if (plotChoice == 'y' || plotChoice == 'Y') {
-            interactivePlotMenu(sumFxCombined, cntFxCombined, nSpeedBins, nRelBins, currentCar);
+            interactivePlotMenu(sumFxCombined, cntFxCombined, sumFxRLCombined, cntFxRLCombined,
+                                nSpeedBins, nRelBins, nRLBins, currentCar);
         }
     } else {
         cout << "\nNot enough slip data for interactive plotting (need >= 10 samples).\n";
