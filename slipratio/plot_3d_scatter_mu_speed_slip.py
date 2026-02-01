@@ -13,7 +13,7 @@ import numpy as np
 
 # Configuration
 DATA_FILE = 'out_3d_mu_plot_data.csv'
-CAR_NAME = 'PGR09'
+CAR_NAME = 'PGR-09'
 
 # Load data from CSV
 try:

@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <ctime>
 #include <filesystem>
+#include <deque>  // DODANE
 
 using namespace std;
 namespace fs = std::filesystem;
@@ -101,12 +102,14 @@ namespace fs = std::filesystem;
 #define GEAR_CHANGE_FILTER_MODE_WOT    2
 #define GEAR_CHANGE_FILTER_MODE_COAST  2
 
-// Threshold in ms - gear_change_time above this means shift is in progress
-#define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
+// Retrospective filtering: when gear_change_time appears, reject samples from past
+#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0   // Keep samples in buffer for retrospective rejection (seconds)
 
-// Time to reject AFTER shift completes (gear_change_time returns to ~0)
-#define WOT_POST_SHIFT_REJECT_TIME     0.1    // seconds after shift completes for WOT
-#define COAST_POST_SHIFT_REJECT_TIME   1.0    // seconds after shift completes for coastdown
+// Margins around gear change event (in seconds)
+#define WOT_PRE_SHIFT_MARGIN           0.05   // Additional margin BEFORE shift starts for WOT
+#define WOT_POST_SHIFT_MARGIN          0.1    // Additional margin AFTER shift completes for WOT
+#define COAST_PRE_SHIFT_MARGIN         0.1    // Additional margin BEFORE shift starts for coastdown
+#define COAST_POST_SHIFT_MARGIN        1.0    // Additional margin AFTER shift completes for coastdown
 
 // Legacy manual mode settings (used when FILTER_MODE = 1)
 #define WOT_GEAR_CHANGE_REJECT_TIME    0.3    // seconds after gear column changes
@@ -299,14 +302,80 @@ struct GearShiftState {
     GearShiftState() : isShifting(false), shiftCompleteTime(-999.0) {}
 };
 
+// =========================
+// Retrospective Gear Change Filter (for auto mode)
+// =========================
+struct RetrospectiveGearFilter {
+    struct BufferedSample {
+        size_t originalIndex;
+        double timestamp;
+        bool rejected;
+        
+        BufferedSample(size_t idx, double t) : originalIndex(idx), timestamp(t), rejected(false) {}
+    };
+    
+    deque<BufferedSample> buffer;  // zamiast vector
+    double bufferDurationSec;
+    double preShiftMargin;
+    double postShiftMargin;
+    
+    RetrospectiveGearFilter(double bufferSec, double preMargin, double postMargin) 
+        : bufferDurationSec(bufferSec), preShiftMargin(preMargin), postShiftMargin(postMargin) {}
+    
+    // Add sample and check for gear change events
+    // Returns indices of samples that can now be released from buffer (old enough)
+    vector<size_t> addSampleAndGetReleased(size_t sampleIdx, double timestamp, double gearChangeTimeMs) {
+        // Add new sample to buffer
+        buffer.push_back(BufferedSample(sampleIdx, timestamp));
+        
+        // If gear_change_time > 0, this means a shift just completed
+        if (gearChangeTimeMs > 0.0) {
+            double shiftDurationSec = gearChangeTimeMs / 1000.0;
+            
+            // Reject samples from (timestamp - shiftDuration - preMargin) to (timestamp + postMargin)
+            double rejectStartTime = timestamp - shiftDurationSec - preShiftMargin;
+            double rejectEndTime = timestamp + postShiftMargin;
+            
+            for (auto& sample : buffer) {
+                if (sample.timestamp >= rejectStartTime && sample.timestamp <= rejectEndTime) {
+                    sample.rejected = true;
+                }
+            }
+        }
+        
+        // Release samples older than buffer duration (and not rejected by future events)
+        vector<size_t> releasedIndices;
+        double cutoffTime = timestamp - bufferDurationSec;
+        
+        while (!buffer.empty() && buffer.front().timestamp < cutoffTime) {
+            if (!buffer.front().rejected) {
+                releasedIndices.push_back(buffer.front().originalIndex);
+            }
+            buffer.pop_front();  // ✅ Zmiana z buffer.erase(buffer.begin())
+        }
+        
+        return releasedIndices;
+    }
+    
+    // Flush remaining buffer at end of processing
+    vector<size_t> flushRemaining() {
+        vector<size_t> releasedIndices;
+        for (const auto& sample : buffer) {
+            if (!sample.rejected) {
+                releasedIndices.push_back(sample.originalIndex);
+            }
+        }
+        buffer.clear();
+        return releasedIndices;
+    }
+};
+
 // Helper function to determine if sample should be rejected due to gear change
 static bool shouldRejectForGearChange(
     int filterMode,
     double currentTime,
     double gearChangeTimeMs,      // from gear_change_time column (ms)
     double lastGearChangeTime,    // from manual tracking (timestamp)
-    GearShiftState& shiftState,   // state tracking for auto mode
-    double postShiftRejectTime,   // time to reject after shift completes
     double manualRejectTime,      // time to reject in manual mode
     bool hasGearChangeTimeCol,
     bool hasGear)
@@ -316,28 +385,10 @@ static bool shouldRejectForGearChange(
     }
 
     if (filterMode == 2 && hasGearChangeTimeCol) {
-        // AUTO MODE: Use gear_change_time column
-
-        bool currentlyShifting = (gearChangeTimeMs > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS);
-
-        // Detect shift completion (transition from shifting to not shifting)
-        if (shiftState.isShifting && !currentlyShifting) {
-            shiftState.shiftCompleteTime = currentTime;
-        }
-        shiftState.isShifting = currentlyShifting;
-
-        // Reject if currently shifting
-        if (currentlyShifting) {
-            return true;
-        }
-
-        // Reject for post-shift period
-        if (shiftState.shiftCompleteTime > 0 &&
-            (currentTime - shiftState.shiftCompleteTime) <= postShiftRejectTime) {
-            return true;
-        }
-
-        return false;
+        // AUTO MODE: Use retrospective filtering with RetrospectiveGearFilter class
+        // This function is only used for simple real-time checks
+        // Retrospective rejection is handled by the filter class
+        return false;  // Handled by RetrospectiveGearFilter
     }
 
     if (filterMode == 1 && hasGear) {
@@ -1836,8 +1887,11 @@ int main() {
     }
 
     // =========================
-    // PHASE 1: COLLECT ALL COASTDOWN DATA (if processing all files)
+    // PHASE 1: COLLECT ALL COASTDOWN DATA
     // =========================
+
+    const double m = VEHICLE_MASS_KG;
+    // const double m_eq = m * (1.0 + ROT_MASS_FRAC);
 
     // Storage for all-files mode
     vector<double> allFilesCoastV, allFilesCoastF;
@@ -2104,10 +2158,23 @@ int main() {
         }
 
         // =========================
-        // COLLECT COASTDOWN DATA FROM THIS FILE
+        // COLLECT COASTDOWN DATA FROM THIS FILE (z retrospektywnym filtrowaniem)
         // =========================
         const double m = VEHICLE_MASS_KG;
-        
+
+        // Initialize retrospective filter for coastdown (if in auto mode)
+        RetrospectiveGearFilter coastGearFilter(
+            GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC,
+            COAST_PRE_SHIFT_MARGIN,
+            COAST_POST_SHIFT_MARGIN
+        );
+
+        struct PotentialCoastSample {
+            double speed;
+            double force;
+        };
+        vector<PotentialCoastSample> potentialCoastSamples;
+
         for (size_t i = 0; i < fd.t_s.size(); i++) {
             // Coastdown detection: low throttle, decelerating
             if (fd.tps[i] > TPS_COAST_MAX) continue;
@@ -2125,22 +2192,6 @@ int main() {
             
             if (v_kph < COAST_MIN_SPEED) continue;
             
-            // Gear change filtering for coastdown
-            if (GEAR_CHANGE_FILTER_MODE_COAST > 0) {
-                bool rejectGear = shouldRejectForGearChange(
-                    GEAR_CHANGE_FILTER_MODE_COAST,
-                    fd.t_s[i],
-                    fd.gearChangeTime[i],
-                    fd.lastGearChangeTime[i],
-                    fd.coastShiftState,
-                    COAST_POST_SHIFT_REJECT_TIME,
-                    COASTDOWN_GEAR_CHANGE_REJECT_TIME,
-                    fd.hasGearChangeTime,
-                    fd.hasGear
-                );
-                if (rejectGear) continue;
-            }
-            
             // Advanced coastdown scoring (optional)
             double score = computeCoastdownScore(fd.gear[i], ax, fd.rpm[i], fd.hasGear, fd.hasRPM);
             if (score < COASTDOWN_MIN_SCORE) continue;
@@ -2148,18 +2199,61 @@ int main() {
             // F_coast = m * |a| (force resisting motion)
             double F_coast = m * fabs(ax);
             
-            allFilesCoastV.push_back(v_kph);
-            allFilesCoastF.push_back(F_coast);
+            // Apply gear change filtering
+            if (GEAR_CHANGE_FILTER_MODE_COAST == 2 && fd.hasGearChangeTime) {
+                // AUTO MODE: Use retrospective filter
+                size_t potentialIdx = potentialCoastSamples.size();
+                
+                PotentialCoastSample pcs;
+                pcs.speed = v_kph;
+                pcs.force = F_coast;
+                potentialCoastSamples.push_back(pcs);
+                
+                // Add to filter and get released indices
+                vector<size_t> released = coastGearFilter.addSampleAndGetReleased(
+                    potentialIdx,
+                    fd.t_s[i],
+                    fd.gearChangeTime[i]
+                );
+                
+                // Process released samples
+                for (size_t releasedIdx : released) {
+                    const auto& releasedSample = potentialCoastSamples[releasedIdx];
+                    allFilesCoastV.push_back(releasedSample.speed);
+                    allFilesCoastF.push_back(releasedSample.force);
+                }
+            } else {
+                // MANUAL MODE or no gear filtering
+                bool rejectGear = shouldRejectForGearChange(
+                    GEAR_CHANGE_FILTER_MODE_COAST,
+                    fd.t_s[i],
+                    fd.gearChangeTime[i],
+                    fd.lastGearChangeTime[i],
+                    COASTDOWN_GEAR_CHANGE_REJECT_TIME,  // manualRejectTime
+                    fd.hasGearChangeTime,
+                    fd.hasGear
+                );
+                
+                if (!rejectGear) {
+                    allFilesCoastV.push_back(v_kph);
+                    allFilesCoastF.push_back(F_coast);
+                }
+            }
         }
         
-        if (processAllFiles) {
-            cout << "  -> Coastdown points collected: " << allFilesCoastV.size() << " total\n";
+        // Flush remaining buffered coastdown samples (at end of file)
+        if (GEAR_CHANGE_FILTER_MODE_COAST == 2 && fd.hasGearChangeTime) {
+            vector<size_t> remaining = coastGearFilter.flushRemaining();
+            for (size_t idx : remaining) {
+                const auto& sample = potentialCoastSamples[idx];
+                allFilesCoastV.push_back(sample.speed);
+                allFilesCoastF.push_back(sample.force);
+            }
         }
-
-        // Store file data for further processing
-        allFileData.push_back(fd);
-    }
-
+        
+        allFileData.push_back(fd);  // Save file data for WOT processing
+    }  // ✅ ZAMKNIJ PĘTLĘ for (size_t fileIdx...)
+    
     // =========================
     // PHASE 2: FIT COASTDOWN (or use predefined values)
     // =========================
@@ -2302,7 +2396,7 @@ int main() {
             cout << "=== PHASE 3: Processing WOT data from all files ===\n\n";
         }
 
-        const double m = VEHICLE_MASS_KG;
+        // const double m = VEHICLE_MASS_KG;
         const double m_eq = m * (1.0 + ROT_MASS_FRAC);
 
         int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
@@ -2337,6 +2431,21 @@ int main() {
             vector<double> fileWotSlipDiff;
             vector<double> fileWotFz;
 
+            // Initialize retrospective filter for WOT (if in auto mode)
+            RetrospectiveGearFilter wotGearFilter(
+                GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC,
+                WOT_PRE_SHIFT_MARGIN,
+                WOT_POST_SHIFT_MARGIN
+            );
+            
+            // Store potential WOT samples with their indices
+            vector<size_t> potentialWotIndices;
+            struct PotentialSample {
+                double slipRel, fx, speed, fz, slipDiff;
+                bool hasSlipRel, hasSlipDiff;
+            };
+            vector<PotentialSample> potentialSamples;
+
             for (size_t i = 0; i < fd.t_s.size(); i++) {
                 double ax = fd.ax_mps2[i];
                 double v = 0, vF = 0, vR = 0;
@@ -2369,9 +2478,9 @@ int main() {
                 double F_down_rear = F_downforce * AERO_DIST;
 
                 double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M) 
-                         - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
+                 - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
                 double fzR = m * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M) 
-                         + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
+                 + m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_rear;
                 fzF = max(0.0, fzF);
                 fzR = max(0.0, fzR);
 
@@ -2386,94 +2495,173 @@ int main() {
                 }
                 double Fx = m_eq * ax + Froad;
 
-                // Write sample
+                // Write sample to output
                 string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
                 outSamples << shortFilename << "," << fd.t_s[i] << "," << fd.tps[i] << ","
-                           << (ax / G_MPS2) << "," << vF << "," << vR << ","
-                           << slipRel << "," << slipDiff << ","
-                           << fzF << "," << fzR << "," << rf << "," << rr_eff << ","
-                           << Froad << "," << Fx << "\n";
+                   << (ax / G_MPS2) << "," << vF << "," << vR << ","
+                   << slipRel << "," << slipDiff << ","
+                   << fzF << "," << fzR << "," << rf << "," << rr_eff << ","
+                   << Froad << "," << Fx << "\n";
 
-                // WOT filtering
-                if (fd.tps[i] < TPS_WOT_MIN) continue;
-                if (vF < MIN_SPEED_FOR_FX) continue;
-                if (ax < WOT_MIN_ACCEL_MPS2) continue; // acceleration filter
-                if (!isfinite(Fx)) continue;
+                // Check if sample meets basic WOT criteria
+                bool meetsWotCriteria = (fd.tps[i] >= TPS_WOT_MIN) && 
+                                (vF >= MIN_SPEED_FOR_FX) && 
+                                (ax >= WOT_MIN_ACCEL_MPS2) && 
+                                isfinite(Fx);
 
-                bool acceptWOT = true;
-                
-                // Gear change filtering for WOT
-                if (GEAR_CHANGE_FILTER_MODE_WOT > 0) {
-                    bool rejectGear = shouldRejectForGearChange(
-                        GEAR_CHANGE_FILTER_MODE_WOT,
-                        fd.t_s[i],
-                        fd.gearChangeTime[i],
-                        fd.lastGearChangeTime[i],
-                        fd.wotShiftState,
-                        WOT_POST_SHIFT_REJECT_TIME,
-                        WOT_GEAR_CHANGE_REJECT_TIME,
-                        fd.hasGearChangeTime,
-                        fd.hasGear
-                    );
-                    if (rejectGear) {
-                        acceptWOT = false;
-                    }
-                }
+                if (meetsWotCriteria) {
+                    // Apply gear change filtering
+                    if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && fd.hasGearChangeTime) {
+                        // AUTO MODE: Use retrospective filter
+                        size_t potentialIdx = potentialSamples.size();
+                        
+                        // Store sample temporarily
+                        PotentialSample ps;
+                        ps.slipRel = slipRel;
+                        ps.fx = Fx;
+                        ps.speed = vF;
+                        ps.fz = fzR;
+                        ps.slipDiff = slipDiff;
+                        ps.hasSlipRel = isfinite(slipRel);
+                        ps.hasSlipDiff = isfinite(slipDiff);
+                        potentialSamples.push_back(ps);
+                        
+                        // Add to filter and get released indices
+                        vector<size_t> released = wotGearFilter.addSampleAndGetReleased(
+                            potentialIdx,
+                            fd.t_s[i],
+                            fd.gearChangeTime[i]
+                        );
+                        
+                        // Process released samples
+                        for (size_t releasedIdx : released) {
+                            const auto& releasedSample = potentialSamples[releasedIdx];
+                            
+                            if (releasedSample.hasSlipRel) {
+                                fileWotSlipRel.push_back(releasedSample.slipRel);
+                                fileWotFx.push_back(releasedSample.fx);
+                                fileWotSpeed.push_back(releasedSample.speed);
+                                fileWotFz.push_back(releasedSample.fz);
+                                totalWotAccepted++;
+                                
+                                // Add to 2D grid
+                                double v = releasedSample.speed;
+                                double s = releasedSample.slipRel;
+                                if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
+                                    s >= SLIP_REL_MIN && s < SLIP_REL_MAX) {
+                                    int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+                                    int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                                    if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+                                        sumFxCombined[vb][sb] += releasedSample.fx;
+                                        cntFxCombined[vb][sb] += 1;
+                                    }
+                                }
+                            }
+                            
+                            if (releasedSample.hasSlipDiff) {
+                                fileWotSlipDiff.push_back(releasedSample.slipDiff);
+                            }
+                        }
+                        
+                    } else {
+                        // MANUAL MODE or no gear filtering
+                        bool rejectGear = shouldRejectForGearChange(
+                            GEAR_CHANGE_FILTER_MODE_WOT,
+                            fd.t_s[i],
+                            fd.gearChangeTime[i],
+                            fd.lastGearChangeTime[i],
+                            WOT_GEAR_CHANGE_REJECT_TIME,
+                            fd.hasGearChangeTime,
+                            fd.hasGear
+                        );
+                        
+                        if (!rejectGear && isfinite(slipRel)) {
+                            fileWotSlipRel.push_back(slipRel);
+                            fileWotFx.push_back(Fx);
+                            fileWotSpeed.push_back(vF);
+                            fileWotFz.push_back(fzR);
+                            totalWotAccepted++;
 
-                if (acceptWOT && isfinite(slipRel)) {
-                    fileWotSlipRel.push_back(slipRel);
-                    fileWotFx.push_back(Fx);
-                    fileWotSpeed.push_back(vF);
-                    fileWotFz.push_back(fzR);  // Add Fz (rear axle - driven)
-                    totalWotAccepted++;
+                            // Add to combined 2D grid
+                            if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
+                                slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
+                                int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
+                                int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                                if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+                                    sumFxCombined[vb][sb] += Fx;
+                                    cntFxCombined[vb][sb] += 1;
+                                }
+                            }
+                        }
 
-                    // Add to combined 2D grid
-                    if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
-                        slipRel >= SLIP_REL_MIN && slipRel < SLIP_REL_MAX) {
-                        int vb = (int)floor((vF - SPEED_MIN_BIN) / SPEED_BIN_W);
-                        int sb = (int)floor((slipRel - SLIP_REL_MIN) / SLIP_REL_BIN_W);
-                        if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
-                            sumFxCombined[vb][sb] += Fx;
-                            cntFxCombined[vb][sb] += 1;
+                        if (!rejectGear && isfinite(slipDiff)) {
+                            fileWotSlipDiff.push_back(slipDiff);
                         }
                     }
                 }
-
-                if (acceptWOT && isfinite(slipDiff)) {
-                    fileWotSlipDiff.push_back(slipDiff);
-                }
             }
-
-            // Merge into car data
-            mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
             
-            // Create aligned diff data for merge
-            vector<double> alignedDiffFx(fileWotSlipDiff.size());
-            vector<double> alignedDiffSpeed(fileWotSlipDiff.size());
-            size_t diffIdx = 0;
-            for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
-                if (fd.tps[i] >= TPS_WOT_MIN) {
-                    double vF = fd.hasWheelSpeeds ? 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]) : fd.gps_speed_kph[i];
-                    if (vF >= MIN_SPEED_FOR_FX) {
-                        double Froad = A + B * vF + C * vF * vF;
-                        double Fx = m_eq * fd.ax_mps2[i] + Froad;
-                        if (isfinite(Fx)) {
-                            alignedDiffFx[diffIdx] = Fx;
-                            alignedDiffSpeed[diffIdx] = vF;
-                            diffIdx++;
+            // Flush remaining buffered samples (at end of file)
+            if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && fd.hasGearChangeTime) {
+                vector<size_t> remaining = wotGearFilter.flushRemaining();
+                for (size_t idx : remaining) {
+                    const auto& sample = potentialSamples[idx];
+                    
+                    if (sample.hasSlipRel) {
+                        fileWotSlipRel.push_back(sample.slipRel);
+                        fileWotFx.push_back(sample.fx);
+                        fileWotSpeed.push_back(sample.speed);
+                        fileWotFz.push_back(sample.fz);
+                        totalWotAccepted++;
+                        
+                        // Add to 2D grid
+                        double v = sample.speed;
+                        double s = sample.slipRel;
+                        if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
+                            s >= SLIP_REL_MIN && s < SLIP_REL_MAX) {
+                            int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+                            int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+                            if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+                                sumFxCombined[vb][sb] += sample.fx;
+                                cntFxCombined[vb][sb] += 1;
+                            }
                         }
+                    }
+                    
+                    if (sample.hasSlipDiff) {
+                        fileWotSlipDiff.push_back(sample.slipDiff);
                     }
                 }
             }
-            mergeSlipDiffData(currentCar, fileWotSlipDiff, alignedDiffFx, alignedDiffSpeed);
 
-            if (processAllFiles) {
-                cout << "  -> " << fileWotSlipRel.size() << " WOT samples\n";
+    // Merge into car data
+    mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
+    
+    // Create aligned diff data for merge
+    vector<double> alignedDiffFx(fileWotSlipDiff.size());
+    vector<double> alignedDiffSpeed(fileWotSlipDiff.size());
+    size_t diffIdx = 0;
+    for (size_t i = 0; i < fd.t_s.size() && diffIdx < fileWotSlipDiff.size(); i++) {
+        if (fd.tps[i] >= TPS_WOT_MIN) {
+            double vF = fd.hasWheelSpeeds ? 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]) : fd.gps_speed_kph[i];
+            if (vF >= MIN_SPEED_FOR_FX) {
+                double Froad = A + B * vF + C * vF * vF;
+                double Fx = m_eq * fd.ax_mps2[i] + Froad;
+                if (isfinite(Fx)) {
+                    alignedDiffFx[diffIdx] = Fx;
+                    alignedDiffSpeed[diffIdx] = vF;
+                    diffIdx++;
+                }
             }
+        }
     }
+    mergeSlipDiffData(currentCar, fileWotSlipDiff, alignedDiffFx, alignedDiffSpeed);
 
-    cout << "\nTotal WOT samples accepted: " << totalWotAccepted << "\n";
-
+    if (processAllFiles) {
+        cout << "  -> " << fileWotSlipRel.size() << " WOT samples\n";
+    }
+    }
+    
     // =========================
     // WRITE OUTPUT FILES
     // =========================
@@ -2575,4 +2763,5 @@ int main() {
     }
 
     return 0;
+
 }
