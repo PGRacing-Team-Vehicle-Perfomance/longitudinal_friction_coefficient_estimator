@@ -214,17 +214,24 @@ These settings are **only used when filter mode = 2**:
 
 **How Auto Mode Works:**
 
-The `gear_change_time` column contains the duration of the gear shift in milliseconds. The filter operates in three phases:
+The `gear_change_time` column contains the duration of the gear shift in milliseconds as it progresses. The filter operates in three phases:
 
-1. **Pre-shift rejection**: When a shift is detected to start (`gear_change_time` goes above threshold), the filter retrospectively marks samples within the pre-shift margin as rejected
+1. **Pre-shift detection**: When `gear_change_time` exceeds (threshold - pre-shift margin), rejection begins. This provides early shift detection by using a lower threshold.
 2. **During shift**: All samples where `gear_change_time > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS` are rejected
 3. **Post-shift rejection**: After shift completes (`gear_change_time` drops below threshold), samples are rejected for the post-shift margin duration
 
 **Visual Timeline:**
 ```
-[Pre-shift margin] | [Shift active] | [Post-shift margin]
-    REJECT         |     REJECT     |      REJECT
+gear_change_time:  [0] -> [10] -> [60] -> [150] -> [50] -> [0] -> [0] ...
+                    OK     PRE    SHIFT    SHIFT    SHIFT   POST   OK
+                           REJECT REJECT   REJECT   REJECT  REJECT
 ```
+
+**Example with default settings:**
+- Threshold = 50ms, Pre-shift = 50ms, Post-shift = 100ms
+- Rejection starts when `gear_change_time > 0ms` (50 - 50)
+- Continues while `gear_change_time > 0`  
+- Continues for 100ms after `gear_change_time` returns to 0
 
 **Why separate margins for WOT vs Coastdown?**
 

@@ -311,7 +311,7 @@ static bool shouldRejectForGearChange(
     double gearChangeTimeMs,      // from gear_change_time column (ms)
     double lastGearChangeTime,    // from manual tracking (timestamp)
     GearShiftState& shiftState,   // state tracking for auto mode
-    double preShiftMarginMs,      // time (in ms) to reject BEFORE shift starts
+    double preShiftMarginMs,      // time (in ms) to start rejecting BEFORE threshold
     double postShiftMarginMs,     // time (in ms) to reject AFTER shift completes
     double manualRejectTimeMs,    // time (in ms) to reject in manual mode
     bool hasGearChangeTimeCol,
@@ -323,31 +323,27 @@ static bool shouldRejectForGearChange(
 
     if (filterMode == 2 && hasGearChangeTimeCol) {
         // AUTO MODE: Use gear_change_time column
-
+        
+        // Pre-shift threshold: start rejecting when gear_change_time exceeds pre-shift margin
+        // This provides early detection by using a lower threshold
+        double effectiveThreshold = GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS - preShiftMarginMs;
+        if (effectiveThreshold < 0) effectiveThreshold = 0;
+        
+        bool isShiftingOrPreShift = (gearChangeTimeMs > effectiveThreshold);
         bool currentlyShifting = (gearChangeTimeMs > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS);
 
-        // Detect shift start (transition from not shifting to shifting)
+        // Detect shift start/completion for post-shift tracking
         if (!shiftState.isShifting && currentlyShifting) {
             shiftState.shiftStartTime = currentTime;
         }
         
-        // Detect shift completion (transition from shifting to not shifting)
         if (shiftState.isShifting && !currentlyShifting) {
             shiftState.shiftCompleteTime = currentTime;
         }
         shiftState.isShifting = currentlyShifting;
 
-        // Reject if currently shifting
-        if (currentlyShifting) {
-            return true;
-        }
-        
-        // Reject for pre-shift period (samples just before shift started)
-        // Convert margin from ms to seconds for time comparison
-        double preShiftMarginSec = preShiftMarginMs / 1000.0;
-        if (shiftState.shiftStartTime > 0 &&
-            (shiftState.shiftStartTime - currentTime) <= preShiftMarginSec &&
-            (shiftState.shiftStartTime - currentTime) >= 0) {
+        // Reject if in pre-shift or shifting phase
+        if (isShiftingOrPreShift) {
             return true;
         }
 
