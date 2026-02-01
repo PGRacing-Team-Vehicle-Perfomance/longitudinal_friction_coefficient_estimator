@@ -450,8 +450,11 @@ Road load model: **F_road = A + B·v + C·v²**
 #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // Reject 2.0s after gear change
 
 // These are IGNORED in manual mode:
-// #define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
-// #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  2.0
+// #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0
+// #define WOT_PRE_SHIFT_MARGIN           0.05
+// #define WOT_POST_SHIFT_MARGIN          0.1
+// #define COAST_PRE_SHIFT_MARGIN         0.1
+// #define COAST_POST_SHIFT_MARGIN        1.0
 ```
 
 ---
@@ -462,7 +465,9 @@ Road load model: **F_road = A + B·v + C·v²**
 |------|---------|----------|
 | `out_samples_with_fx_and_slip.csv` | Every processed sample with all calculated values | Detailed analysis, debugging |
 | `out_fx_vs_slip_relative_bins.csv` | Mean Fx per slip ratio bin (all accumulated data) | Tire curve generation |
-| `out_optimal_slip_vs_speed_bins.csv` | Optimal slip ratio for each speed bin | Traction control tuning |
+| `out_fx_vs_slip_relative_bins_current.csv` | Mean Fx per slip ratio bin (current session only) | Comparing current run to historical data |
+| `out_optimal_slip_vs_speed_bins.csv` | Optimal slip ratio for each speed bin (accumulated) | Traction control tuning |
+| `out_optimal_slip_vs_speed_bins_current.csv` | Optimal slip ratio for each speed bin (current session) | Comparing current run to historical data |
 | `out_coastdown_comparison.csv` | Comparison of old/new/combined road load fits | Road load validation |
 | `out_3d_plot_data.csv` | Raw data for 3D visualization (speed, slip, Fx) | 3D surface plots |
 | `out_3d_mu_plot_data.csv` | Raw data for friction coefficient analysis | μ-slip analysis |
