@@ -206,19 +206,30 @@ These settings are **only used when filter mode = 2**:
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `2.0` | s | Buffer size for retrospective filtering |
+| `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS` | `50.0` | ms | Threshold above which shift is considered active |
+| `WOT_PRE_SHIFT_MARGIN_MS` | `50.0` | ms | Time before shift starts to reject WOT samples |
+| `WOT_POST_SHIFT_MARGIN_MS` | `100.0` | ms | Time after shift completes to reject WOT samples |
+| `COAST_PRE_SHIFT_MARGIN_MS` | `200.0` | ms | Time before shift starts to reject coastdown samples |
+| `COAST_POST_SHIFT_MARGIN_MS` | `1000.0` | ms | Time after shift completes to reject coastdown samples |
 
 **How Auto Mode Works:**
 
-**IMPORTANT: FUNCTION NOT IMPLEMENTED IN LATEST RELEASE, AWAITS FIXES IN beta BRANCH!**
+The `gear_change_time` column contains the duration of the gear shift in milliseconds. The filter operates in three phases:
 
-The `gear_change_time` column contains the duration of the gear shift in milliseconds. This value only appears **after** the gear change completes. The filter works **retrospectively**:
+1. **Pre-shift rejection**: When a shift is detected to start (`gear_change_time` goes above threshold), the filter retrospectively marks samples within the pre-shift margin as rejected
+2. **During shift**: All samples where `gear_change_time > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS` are rejected
+3. **Post-shift rejection**: After shift completes (`gear_change_time` drops below threshold), samples are rejected for the post-shift margin duration
 
-1. When `gear_change_time` value appears (e.g., 500ms)
-2. Filter marks all samples in the previous 500ms as rejected
-3. Buffer must be large enough to hold samples for retrospective marking
+**Visual Timeline:**
+```
+[Pre-shift margin] | [Shift active] | [Post-shift margin]
+    REJECT         |     REJECT     |      REJECT
+```
 
-> **Important:** `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` must be **>** maximum expected `gear_change_time` value (converted to seconds). Example: if shifts can take up to 800ms, set buffer to at least 0.8 seconds.
+**Why separate margins for WOT vs Coastdown?**
+
+- **WOT (acceleration)**: Shorter margins (50ms pre, 100ms post) minimize data loss during brief, clean shifts
+- **Coastdown**: Longer margins (200ms pre, 1000ms post) account for engine braking transients that take longer to settle
 
 ---
 
@@ -228,25 +239,14 @@ These settings are **only used when filter mode = 1**:
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `WOT_GEAR_CHANGE_REJECT_TIME` | `0.3` | s | Time to reject after gear column changes (WOT) |
-| `COASTDOWN_GEAR_CHANGE_REJECT_TIME` | `2.0` | s | Time to reject after gear column changes (coastdown) |
+| `WOT_MANUAL_REJECT_TIME_MS` | `300.0` | ms | Time to reject after gear column changes (WOT) |
+| `COAST_MANUAL_REJECT_TIME_MS` | `2000.0` | ms | Time to reject after gear column changes (coastdown) |
 
 **How Manual Mode Works:**
 
 1. Monitors the `gear` column for value changes
 2. When gear changes (e.g., 3 -> 4), marks the timestamp
 3. Rejects all samples for the specified duration **after** the change
-
----
-
-#### Deprecated/Legacy Settings
-
-These settings were used in an older implementation and are **no longer active**:
-
-| Setting | Status | Description |
-|---------|--------|-------------|
-| `WOT_POST_SHIFT_REJECT_TIME` | Deprecated | Was used for forward-filtering after shift |
-| `COAST_POST_SHIFT_REJECT_TIME` | Deprecated | Was used for forward-filtering after shift |
 
 ---
 
@@ -341,8 +341,8 @@ Applies separately to:
 | Mode | Name     | Required column    | Active settings                                                                | Ignored settings                                                               |
 | ---: | -------- | ------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
 |  `0` | Disabled | None               | None                                                                           | All mode-specific gear filter settings                                         |
-|  `1` | Manual   | `gear`             | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` |
-|  `2` | Auto     | `gear_change_time` | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             |
+|  `1` | Manual   | `gear`             | `WOT_MANUAL_REJECT_TIME_MS`, `COAST_MANUAL_REJECT_TIME_MS`             | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `*_PRE_SHIFT_MARGIN_MS`, `*_POST_SHIFT_MARGIN_MS` |
+|  `2` | Auto     | `gear_change_time` | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `WOT_PRE_SHIFT_MARGIN_MS`, `WOT_POST_SHIFT_MARGIN_MS`, `COAST_PRE_SHIFT_MARGIN_MS`, `COAST_POST_SHIFT_MARGIN_MS` | `WOT_MANUAL_REJECT_TIME_MS`, `COAST_MANUAL_REJECT_TIME_MS`             |
 
 ---
 
@@ -417,12 +417,17 @@ Road load model: **F_road = A + B·v + C·v²**
 #define GEAR_CHANGE_FILTER_MODE_COAST  2
 
 // Configure auto mode settings
-#define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0   // Detect shifts > 50ms
-#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  2.0    // Buffer for up to 2000ms shifts
+#define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0    // Detect shifts > 50ms
+
+// Pre-shift and post-shift margins (in milliseconds)
+#define WOT_PRE_SHIFT_MARGIN_MS        50.0   // Reject 50ms before WOT shift
+#define WOT_POST_SHIFT_MARGIN_MS       100.0  // Reject 100ms after WOT shift
+#define COAST_PRE_SHIFT_MARGIN_MS      200.0  // Reject 200ms before coast shift
+#define COAST_POST_SHIFT_MARGIN_MS     1000.0 // Reject 1000ms after coast shift
 
 // These are IGNORED in auto mode:
-// #define WOT_GEAR_CHANGE_REJECT_TIME    0.3
-// #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0
+// #define WOT_MANUAL_REJECT_TIME_MS      300.0
+// #define COAST_MANUAL_REJECT_TIME_MS    2000.0
 ```
 
 ### Example Configuration for Manual Gear Filtering
@@ -432,13 +437,16 @@ Road load model: **F_road = A + B·v + C·v²**
 #define GEAR_CHANGE_FILTER_MODE_WOT    1
 #define GEAR_CHANGE_FILTER_MODE_COAST  1
 
-// Configure manual mode settings
-#define WOT_GEAR_CHANGE_REJECT_TIME    0.3    // Reject 0.3s after gear change
-#define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // Reject 2.0s after gear change
+// Configure manual mode settings (in milliseconds)
+#define WOT_MANUAL_REJECT_TIME_MS      300.0  // Reject 300ms after gear change
+#define COAST_MANUAL_REJECT_TIME_MS    2000.0 // Reject 2000ms after gear change
 
 // These are IGNORED in manual mode:
 // #define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
-// #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  2.0
+// #define WOT_PRE_SHIFT_MARGIN_MS        50.0
+// #define WOT_POST_SHIFT_MARGIN_MS       100.0
+// #define COAST_PRE_SHIFT_MARGIN_MS      200.0
+// #define COAST_POST_SHIFT_MARGIN_MS     1000.0
 ```
 
 ---
