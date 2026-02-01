@@ -104,13 +104,17 @@ namespace fs = std::filesystem;
 // Threshold in ms - gear_change_time above this means shift is in progress
 #define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
 
-// Time to reject AFTER shift completes (gear_change_time returns to ~0)
-#define WOT_POST_SHIFT_REJECT_TIME     0.1    // seconds after shift completes for WOT
-#define COAST_POST_SHIFT_REJECT_TIME   1.0    // seconds after shift completes for coastdown
+// MODE 2 (Auto) Settings - Margins around gear shifts (in milliseconds)
+// Pre-shift margin: time BEFORE shift starts to begin rejecting samples
+// Post-shift margin: time AFTER shift completes to continue rejecting samples
+#define WOT_PRE_SHIFT_MARGIN_MS        50.0   // ms before shift starts for WOT
+#define WOT_POST_SHIFT_MARGIN_MS       100.0  // ms after shift completes for WOT
+#define COAST_PRE_SHIFT_MARGIN_MS      200.0  // ms before shift starts for coastdown
+#define COAST_POST_SHIFT_MARGIN_MS     1000.0 // ms after shift completes for coastdown
 
-// Legacy manual mode settings (used when FILTER_MODE = 1)
-#define WOT_GEAR_CHANGE_REJECT_TIME    0.3    // seconds after gear column changes
-#define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear column changes
+// MODE 1 (Manual) Settings - Total rejection time after gear column changes (in milliseconds)
+#define WOT_MANUAL_REJECT_TIME_MS      300.0  // ms after gear column changes for WOT
+#define COAST_MANUAL_REJECT_TIME_MS    2000.0 // ms after gear column changes for coastdown
 
 // WOT acceleration filtering
 #define WOT_MIN_ACCEL_MPS2     6.5    // Minimum acceleration for valid WOT sample (m/s²)
@@ -294,9 +298,10 @@ vector<BinStats> computeBinnedStats(const vector<double>& values, const vector<d
 // =========================
 struct GearShiftState {
     bool isShifting;           // true if gear_change_time > threshold
+    double shiftStartTime;     // timestamp when shift started (gear_change_time went above threshold)
     double shiftCompleteTime;  // timestamp when shift completed (gear_change_time dropped)
 
-    GearShiftState() : isShifting(false), shiftCompleteTime(-999.0) {}
+    GearShiftState() : isShifting(false), shiftStartTime(-999.0), shiftCompleteTime(-999.0) {}
 };
 
 // Helper function to determine if sample should be rejected due to gear change
@@ -306,8 +311,9 @@ static bool shouldRejectForGearChange(
     double gearChangeTimeMs,      // from gear_change_time column (ms)
     double lastGearChangeTime,    // from manual tracking (timestamp)
     GearShiftState& shiftState,   // state tracking for auto mode
-    double postShiftRejectTime,   // time to reject after shift completes
-    double manualRejectTime,      // time to reject in manual mode
+    double preShiftMarginMs,      // time (in ms) to reject BEFORE shift starts
+    double postShiftMarginMs,     // time (in ms) to reject AFTER shift completes
+    double manualRejectTimeMs,    // time (in ms) to reject in manual mode
     bool hasGearChangeTimeCol,
     bool hasGear)
 {
@@ -320,6 +326,11 @@ static bool shouldRejectForGearChange(
 
         bool currentlyShifting = (gearChangeTimeMs > GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS);
 
+        // Detect shift start (transition from not shifting to shifting)
+        if (!shiftState.isShifting && currentlyShifting) {
+            shiftState.shiftStartTime = currentTime;
+        }
+        
         // Detect shift completion (transition from shifting to not shifting)
         if (shiftState.isShifting && !currentlyShifting) {
             shiftState.shiftCompleteTime = currentTime;
@@ -330,10 +341,21 @@ static bool shouldRejectForGearChange(
         if (currentlyShifting) {
             return true;
         }
+        
+        // Reject for pre-shift period (samples just before shift started)
+        // Convert margin from ms to seconds for time comparison
+        double preShiftMarginSec = preShiftMarginMs / 1000.0;
+        if (shiftState.shiftStartTime > 0 &&
+            (shiftState.shiftStartTime - currentTime) <= preShiftMarginSec &&
+            (shiftState.shiftStartTime - currentTime) >= 0) {
+            return true;
+        }
 
         // Reject for post-shift period
+        // Convert margin from ms to seconds for time comparison
+        double postShiftMarginSec = postShiftMarginMs / 1000.0;
         if (shiftState.shiftCompleteTime > 0 &&
-            (currentTime - shiftState.shiftCompleteTime) <= postShiftRejectTime) {
+            (currentTime - shiftState.shiftCompleteTime) <= postShiftMarginSec) {
             return true;
         }
 
@@ -342,7 +364,9 @@ static bool shouldRejectForGearChange(
 
     if (filterMode == 1 && hasGear) {
         // MANUAL MODE: Use gear column transitions
-        if ((currentTime - lastGearChangeTime) <= manualRejectTime) {
+        // Convert reject time from ms to seconds for comparison
+        double manualRejectTimeSec = manualRejectTimeMs / 1000.0;
+        if ((currentTime - lastGearChangeTime) <= manualRejectTimeSec) {
             return true;
         }
         return false;
@@ -2133,8 +2157,9 @@ int main() {
                     fd.gearChangeTime[i],
                     fd.lastGearChangeTime[i],
                     fd.coastShiftState,
-                    COAST_POST_SHIFT_REJECT_TIME,
-                    COASTDOWN_GEAR_CHANGE_REJECT_TIME,
+                    COAST_PRE_SHIFT_MARGIN_MS,
+                    COAST_POST_SHIFT_MARGIN_MS,
+                    COAST_MANUAL_REJECT_TIME_MS,
                     fd.hasGearChangeTime,
                     fd.hasGear
                 );
@@ -2410,8 +2435,9 @@ int main() {
                         fd.gearChangeTime[i],
                         fd.lastGearChangeTime[i],
                         fd.wotShiftState,
-                        WOT_POST_SHIFT_REJECT_TIME,
-                        WOT_GEAR_CHANGE_REJECT_TIME,
+                        WOT_PRE_SHIFT_MARGIN_MS,
+                        WOT_POST_SHIFT_MARGIN_MS,
+                        WOT_MANUAL_REJECT_TIME_MS,
                         fd.hasGearChangeTime,
                         fd.hasGear
                     );
