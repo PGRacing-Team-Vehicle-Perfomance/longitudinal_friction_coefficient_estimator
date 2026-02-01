@@ -87,7 +87,8 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | `VEHICLE_MASS_KG` | `280.0` | kg | Total vehicle mass including driver |
 | `WHEELBASE_M` | `1.528` | m | Distance between front and rear axles |
 | `CG_HEIGHT_M` | `0.33` | m | Center of gravity height |
-| `CG_TO_FRONT_M` | `0.9015` | m | Distance from CG to front axle |
+| `CG_DIST_FRONT` | `0.48` | - | CG distribution to front (0.0-1.0) |
+| `CG_TO_FRONT_M` | *(calculated)* | m | Distance from CG to front axle: `WHEELBASE_M × (1 - CG_DIST_FRONT)` |
 | `CG_TO_REAR_M` | *(calculated)* | m | Distance from CG to rear axle (auto-calculated) |
 | `ROT_MASS_FRAC` | `0.03` | - | Rotational inertia fraction: `m_eq = m × (1 + ROT_MASS_FRAC)` |
 
@@ -100,16 +101,17 @@ All settings are defined as `#define` macros at the top of `slipratio.cpp` (line
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
 | `USE_KNOWN_DOWNFORCE` | `1` | - | `1` = use downforce formula, `0` = ignore |
-| `AERO_CLA` | `4.0` | m<sup>2</sup> | Lift coefficient × reference area (ClA) |
-| `AERO_DIST` | `0.45` | - | Aerodynamic distribution to rear (0.0-1.0) |
+| `AERO_CLA` | `3.73` | m<sup>2</sup> | Lift coefficient × reference area (ClA) |
+| `AERO_DIST_FRONT` | `0.51` | - | Aerodynamic distribution to front (0.0-1.0) |
+| `AERO_DIST` | *(calculated)* | - | Aerodynamic distribution to rear: `1 - AERO_DIST_FRONT` |
 | `AIR_DENSITY` | `1.225` | kg/m<sup>3</sup> | Air density (sea level, 15°C) |
 
 #### Drag Settings
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `USE_KNOWN_DRAG` | `0` | - | `1` = use drag formula, `0` = fit from coastdown |
-| `AERO_CDA` | `0` | m<sup>2</sup> | Drag coefficient × area (CdA) |
+| `USE_KNOWN_DRAG` | `1` | - | `1` = use drag formula, `0` = fit from coastdown |
+| `AERO_CDA` | `1.56` | m<sup>2</sup> | Drag coefficient × area (CdA) |
 
 > **Dependency:** If `USE_KNOWN_DRAG = 1`, the road load C coefficient is set to 0 and drag is calculated separately using the CdA formula.
 
@@ -150,16 +152,16 @@ Effective rolling radius formula: **R_eff = R_EFF_A × Fz + R_EFF_B**
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `TPS_WOT_MIN` | `90.0` | % | Minimum throttle for WOT classification |
+| `TPS_WOT_MIN` | `100.0` | % | Minimum throttle for WOT classification |
 | `MIN_SPEED_FOR_FX` | `10` | km/h | Minimum speed for Fx calculation |
 | `EPS_SPEED_KPH` | `10` | km/h | Minimum speed to avoid slip ratio explosion |
-| `WOT_MIN_ACCEL_MPS2` | `0.05` | m/s<sup>2</sup> | Minimum acceleration for valid WOT sample |
+| `WOT_MIN_ACCEL_MPS2` | `6.5` | m/s<sup>2</sup> | Minimum acceleration for valid WOT sample |
 
 #### Coastdown Detection
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `TPS_COAST_MAX` | `2.0` | % | Maximum throttle for coastdown |
+| `TPS_COAST_MAX` | `0.0` | % | Maximum throttle for coastdown |
 | `COAST_MIN_SPEED` | `5.0` | km/h | Minimum speed for valid coastdown |
 | `COAST_MIN_DECEL` | `-0.05` | m/s<sup>2</sup> | Minimum deceleration (must be negative) |
 | `COAST_MAX_DECEL` | `-5.0` | m/s<sup>2</sup> | Maximum deceleration (ignore heavy braking) |
@@ -206,19 +208,24 @@ These settings are **only used when filter mode = 2**:
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `2.0` | s | Buffer size for retrospective filtering |
+| `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `5.0` | s | Buffer size for retrospective filtering |
+| `WOT_PRE_SHIFT_MARGIN` | `0.05` | s | Additional margin BEFORE shift starts for WOT |
+| `WOT_POST_SHIFT_MARGIN` | `0.1` | s | Additional margin AFTER shift completes for WOT |
+| `COAST_PRE_SHIFT_MARGIN` | `0.1` | s | Additional margin BEFORE shift starts for coastdown |
+| `COAST_POST_SHIFT_MARGIN` | `1.0` | s | Additional margin AFTER shift completes for coastdown |
 
 **How Auto Mode Works:**
 
-**IMPORTANT: FUNCTION NOT IMPLEMENTED IN LATEST RELEASE, AWAITS FIXES IN beta BRANCH!**
+The `gear_change_time` column contains the duration of the gear shift in milliseconds. This value only appears **after** the gear change completes. The filter works **retrospectively** using a buffering mechanism:
 
-The `gear_change_time` column contains the duration of the gear shift in milliseconds. This value only appears **after** the gear change completes. The filter works **retrospectively**:
-
-1. When `gear_change_time` value appears (e.g., 500ms)
-2. Filter marks all samples in the previous 500ms as rejected
+1. Samples are added to a buffer as they are processed
+2. When `gear_change_time` value appears (e.g., 500ms), the filter:
+   - Calculates rejection window: from `(current_time - shift_duration - pre_margin)` to `(current_time + post_margin)`
+   - Marks all buffered samples within this window as rejected
+   - Releases samples from buffer that are older than buffer duration
 3. Buffer must be large enough to hold samples for retrospective marking
 
-> **Important:** `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` must be **>** maximum expected `gear_change_time` value (converted to seconds). Example: if shifts can take up to 800ms, set buffer to at least 0.8 seconds.
+> **Important:** `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` must be **>** maximum expected `gear_change_time` value (converted to seconds) **PLUS** the pre-shift margin. Example: if shifts can take up to 800ms and pre-margin is 0.1s, set buffer to at least 0.9 seconds.
 
 ---
 
@@ -301,7 +308,7 @@ These settings were used in an older implementation and are **no longer active**
 
 | Setting | Default | Unit | Description |
 |---------|---------|------|-------------|
-| `SPEED_BIN_W` | `2.5` | km/h | Speed bin width |
+| `SPEED_BIN_W` | `5` | km/h | Speed bin width |
 | `SPEED_MIN_BIN` | `0.0` | km/h | Minimum speed for binning |
 | `SPEED_MAX_BIN` | `150.0` | km/h | Maximum speed for binning |
 
@@ -312,9 +319,12 @@ These settings were used in an older implementation and are **no longer active**
 | Setting | Default Filename | Description |
 |---------|------------------|-------------|
 | `OUT_SAMPLES_FILE` | `out_samples_with_fx_and_slip.csv` | All processed samples |
-| `OUT_FX_VS_SLIP_REL_FILE` | `out_fx_vs_slip_relative_bins.csv` | Fx vs slip ratio (combined) |
-| `OUT_FX_VS_SLIP_DIFF_FILE` | `out_fx_vs_slip_differential_bins.csv` | Fx vs differential slip |
-| `OUT_OPT_SLIP_VS_SPEED_FILE` | `out_optimal_slip_vs_speed_bins.csv` | Optimal slip vs speed |
+| `OUT_FX_VS_SLIP_REL_FILE` | `out_fx_vs_slip_relative_bins.csv` | Fx vs slip ratio (accumulated) |
+| `OUT_FX_VS_SLIP_REL_CURRENT` | `out_fx_vs_slip_relative_bins_current.csv` | Fx vs slip ratio (current session) |
+| `OUT_FX_VS_SLIP_DIFF_FILE` | `out_fx_vs_slip_differential_bins.csv` | Fx vs differential slip (accumulated) |
+| `OUT_FX_VS_SLIP_DIFF_CURRENT` | `out_fx_vs_slip_differential_bins_current.csv` | Fx vs differential slip (current session) |
+| `OUT_OPT_SLIP_VS_SPEED_FILE` | `out_optimal_slip_vs_speed_bins.csv` | Optimal slip vs speed (accumulated) |
+| `OUT_OPT_SLIP_CURRENT_FILE` | `out_optimal_slip_vs_speed_bins_current.csv` | Optimal slip vs speed (current session) |
 | `OUT_COASTDOWN_COMPARISON` | `out_coastdown_comparison.csv` | Road load comparison |
 | `OUT_3D_PLOT_DATA_FILE` | `out_3d_plot_data.csv` | Raw data for 3D Fx plot |
 | `OUT_3D_MU_PLOT_DATA_FILE` | `out_3d_mu_plot_data.csv` | Raw data for 3D μ plot |
@@ -341,8 +351,8 @@ Applies separately to:
 | Mode | Name     | Required column    | Active settings                                                                | Ignored settings                                                               |
 | ---: | -------- | ------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
 |  `0` | Disabled | None               | None                                                                           | All mode-specific gear filter settings                                         |
-|  `1` | Manual   | `gear`             | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` |
-|  `2` | Auto     | `gear_change_time` | `GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS`, `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC` | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             |
+|  `1` | Manual   | `gear`             | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             | `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC`, `WOT_PRE_SHIFT_MARGIN`, `WOT_POST_SHIFT_MARGIN`, `COAST_PRE_SHIFT_MARGIN`, `COAST_POST_SHIFT_MARGIN` |
+|  `2` | Auto     | `gear_change_time` | `GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC`, `WOT_PRE_SHIFT_MARGIN`, `WOT_POST_SHIFT_MARGIN`, `COAST_PRE_SHIFT_MARGIN`, `COAST_POST_SHIFT_MARGIN` | `WOT_GEAR_CHANGE_REJECT_TIME`, `COASTDOWN_GEAR_CHANGE_REJECT_TIME`             |
 
 ---
 
@@ -417,8 +427,11 @@ Road load model: **F_road = A + B·v + C·v²**
 #define GEAR_CHANGE_FILTER_MODE_COAST  2
 
 // Configure auto mode settings
-#define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0   // Detect shifts > 50ms
-#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  2.0    // Buffer for up to 2000ms shifts
+#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0    // Keep 5 seconds of samples in buffer for retrospective rejection
+#define WOT_PRE_SHIFT_MARGIN           0.05   // 50ms before shift
+#define WOT_POST_SHIFT_MARGIN          0.1    // 100ms after shift
+#define COAST_PRE_SHIFT_MARGIN         0.1    // 100ms before shift
+#define COAST_POST_SHIFT_MARGIN        1.0    // 1000ms after shift
 
 // These are IGNORED in auto mode:
 // #define WOT_GEAR_CHANGE_REJECT_TIME    0.3
@@ -437,8 +450,11 @@ Road load model: **F_road = A + B·v + C·v²**
 #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // Reject 2.0s after gear change
 
 // These are IGNORED in manual mode:
-// #define GEAR_CHANGE_TIME_ACTIVE_THRESHOLD_MS  50.0
-// #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  2.0
+// #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0
+// #define WOT_PRE_SHIFT_MARGIN           0.05
+// #define WOT_POST_SHIFT_MARGIN          0.1
+// #define COAST_PRE_SHIFT_MARGIN         0.1
+// #define COAST_POST_SHIFT_MARGIN        1.0
 ```
 
 ---
@@ -449,7 +465,9 @@ Road load model: **F_road = A + B·v + C·v²**
 |------|---------|----------|
 | `out_samples_with_fx_and_slip.csv` | Every processed sample with all calculated values | Detailed analysis, debugging |
 | `out_fx_vs_slip_relative_bins.csv` | Mean Fx per slip ratio bin (all accumulated data) | Tire curve generation |
-| `out_optimal_slip_vs_speed_bins.csv` | Optimal slip ratio for each speed bin | Traction control tuning |
+| `out_fx_vs_slip_relative_bins_current.csv` | Mean Fx per slip ratio bin (current session only) | Comparing current run to historical data |
+| `out_optimal_slip_vs_speed_bins.csv` | Optimal slip ratio for each speed bin (accumulated) | Traction control tuning |
+| `out_optimal_slip_vs_speed_bins_current.csv` | Optimal slip ratio for each speed bin (current session) | Comparing current run to historical data |
 | `out_coastdown_comparison.csv` | Comparison of old/new/combined road load fits | Road load validation |
 | `out_3d_plot_data.csv` | Raw data for 3D visualization (speed, slip, Fx) | 3D surface plots |
 | `out_3d_mu_plot_data.csv` | Raw data for friction coefficient analysis | μ-slip analysis |
