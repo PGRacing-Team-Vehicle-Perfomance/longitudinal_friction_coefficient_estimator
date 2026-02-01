@@ -1382,6 +1382,153 @@ void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<
 }
 
 // =========================
+// Generate Coastdown Data Plot with Fitted Curve
+// =========================
+
+void generateCoastdownPlot(const CarData& car) {
+    if (car.coastdownSpeeds.empty()) {
+        cout << "\nError: No coastdown data available for this car.\n";
+        return;
+    }
+    
+    // Generate Python script
+    string scriptName = "plot_coastdown_data.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "import numpy as np\n\n";
+    
+    // Export data points
+    pyScript << "# Coastdown data points\n";
+    pyScript << "speeds = [";
+    for (size_t i = 0; i < car.coastdownSpeeds.size(); i++) {
+        pyScript << car.coastdownSpeeds[i];
+        if (i < car.coastdownSpeeds.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    pyScript << "forces = [";
+    for (size_t i = 0; i < car.coastdownForces.size(); i++) {
+        pyScript << car.coastdownForces[i];
+        if (i < car.coastdownForces.size() - 1) pyScript << ", ";
+    }
+    pyScript << "]\n\n";
+    
+    // Road load coefficients
+    pyScript << "# Road load coefficients\n";
+    pyScript << "A = " << car.roadLoad.A << "\n";
+    pyScript << "B = " << car.roadLoad.B << "\n";
+    pyScript << "C = " << car.roadLoad.C << "\n";
+    pyScript << "num_points = " << car.roadLoad.numPoints << "\n";
+    pyScript << "timestamp = '" << car.roadLoad.timestamp << "'\n\n";
+    
+    // Aero parameters
+    pyScript << "# Aerodynamic parameters\n";
+    pyScript << "USE_KNOWN_DRAG = " << USE_KNOWN_DRAG << "\n";
+    pyScript << "AERO_CDA = " << AERO_CDA << "\n";
+    pyScript << "AIR_DENSITY = " << AIR_DENSITY << "\n";
+    pyScript << "KPH_TO_MPS = " << KPH_TO_MPS << "\n\n";
+    
+    // Generate curve
+    pyScript << "# Generate fitted curve\n";
+    pyScript << "if speeds:\n";
+    pyScript << "    v_min = min(min(speeds), 0)\n";
+    pyScript << "    v_max = max(max(speeds), 120)\n";
+    pyScript << "else:\n";
+    pyScript << "    v_min, v_max = 0, 120\n\n";
+    
+    pyScript << "v_curve = np.linspace(v_min, v_max, 200)\n\n";
+    
+    pyScript << "if USE_KNOWN_DRAG:\n";
+    pyScript << "    # Drag force calculation\n";
+    pyScript << "    def calc_drag(v_kph):\n";
+    pyScript << "        v_mps = v_kph * KPH_TO_MPS\n";
+    pyScript << "        return 0.5 * AERO_CDA * AIR_DENSITY * v_mps * v_mps\n";
+    pyScript << "    F_curve = A + B * v_curve + np.vectorize(calc_drag)(v_curve)\n";
+    pyScript << "    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + drag(v)'\n";
+    pyScript << "else:\n";
+    pyScript << "    F_curve = A + B * v_curve + C * v_curve**2\n";
+    pyScript << "    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + {C:.6f}*v²'\n\n";
+    
+    // Calculate residuals
+    pyScript << "# Calculate residuals\n";
+    pyScript << "if speeds and forces:\n";
+    pyScript << "    residuals = []\n";
+    pyScript << "    for i, v in enumerate(speeds):\n";
+    pyScript << "        if USE_KNOWN_DRAG:\n";
+    pyScript << "            F_fit = A + B * v + calc_drag(v)\n";
+    pyScript << "        else:\n";
+    pyScript << "            F_fit = A + B * v + C * v**2\n";
+    pyScript << "        residuals.append(forces[i] - F_fit)\n";
+    pyScript << "    rmse = np.sqrt(np.mean(np.array(residuals)**2))\n";
+    pyScript << "    max_residual = max(abs(r) for r in residuals)\n";
+    pyScript << "else:\n";
+    pyScript << "    residuals = []\n";
+    pyScript << "    rmse = 0\n";
+    pyScript << "    max_residual = 0\n\n";
+    
+    // Create plot
+    pyScript << "# Create figure with two subplots\n";
+    pyScript << "fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))\n\n";
+    
+    pyScript << "# Main plot: Coastdown data and fitted curve\n";
+    pyScript << "ax1.scatter(speeds, forces, c='blue', s=20, alpha=0.6, label=f'Data points ({len(speeds)})')\n";
+    pyScript << "ax1.plot(v_curve, F_curve, 'r-', linewidth=2, label=curve_label)\n";
+    pyScript << "ax1.grid(True, alpha=0.3)\n";
+    pyScript << "ax1.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Road Load Force [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_title(f'Coastdown Data - " << car.name << "', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax1.legend(fontsize=10)\n\n";
+    
+    // Info box
+    pyScript << "info_text = f'Points: {num_points}\\n'\n";
+    pyScript << "info_text += f'RMSE: {rmse:.2f} N\\n'\n";
+    pyScript << "info_text += f'Max residual: {max_residual:.2f} N\\n'\n";
+    pyScript << "info_text += f'Updated: {timestamp}'\n";
+    pyScript << "ax1.text(0.02, 0.98, info_text, transform=ax1.transAxes, fontsize=9,\n";
+    pyScript << "         verticalalignment='top',\n";
+    pyScript << "         bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))\n\n";
+    
+    pyScript << "# Secondary plot: Residuals\n";
+    pyScript << "if residuals:\n";
+    pyScript << "    ax2.scatter(speeds, residuals, c='green', s=20, alpha=0.6)\n";
+    pyScript << "    ax2.axhline(y=0, color='r', linestyle='--', alpha=0.7)\n";
+    pyScript << "    ax2.grid(True, alpha=0.3)\n";
+    pyScript << "    ax2.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
+    pyScript << "    ax2.set_ylabel('Residual [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "    ax2.set_title('Fit Residuals (Measured - Fitted)', fontsize=12, fontweight='bold')\n";
+    pyScript << "else:\n";
+    pyScript << "    ax2.text(0.5, 0.5, 'No residuals to display', ha='center', va='center',\n";
+    pyScript << "             transform=ax2.transAxes, fontsize=12)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_coastdown_data.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_coastdown_data.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "✓ Plot will be saved as: plot_coastdown_data.png\n\n";
+    
+    // Try to execute Python script
+    cout << "Generating coastdown plot...\n";
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script (Python may not be in PATH).\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
 // Generate Python Plot Script for Loaded Radius Method at Specific Speed
 // =========================
 
@@ -1977,6 +2124,7 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
         cout << "║  4. Generate 3D scatter plot (μ, OLD method)              ║\n";
         cout << "║  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          ║\n";
         cout << "║  6. Generate 3D scatter plot (μ, LOADED RADIUS)           ║\n";
+        cout << "║  7. View coastdown data and fitted curve                  ║\n";
         cout << "║  0. Exit plotter                                           ║\n";
         cout << "╚════════════════════════════════════════════════════════════╝\n";
         cout << "Choice: ";
@@ -2058,6 +2206,9 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
                                           car.slipRLSamples_speed, car.slipRLSamples_slip,
                                           car.slipRLSamples_Fx, car.slipRLSamples_Fz);
             }
+        }
+        else if (menuChoice == 7) {
+            generateCoastdownPlot(car);
         }
         else {
             cout << "Invalid choice.\n";
