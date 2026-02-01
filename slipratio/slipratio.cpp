@@ -23,18 +23,20 @@ namespace fs = std::filesystem;
 #define VEHICLE_MASS_KG    280.0 // 210 car + 70 driver
 #define WHEELBASE_M        1.528
 #define CG_HEIGHT_M        0.33
-#define CG_TO_FRONT_M      0.9015       // distance from CG to front axle (Lf)
+#define CG_DIST_FRONT      0.48
+#define CG_TO_FRONT_M      (WHEELBASE_M * (1 - CG_DIST_FRONT)) // distance from CG to front axle (Lf)
 #define CG_TO_REAR_M       (WHEELBASE_M - CG_TO_FRONT_M) // Lr
 
 // Aerodynamics - DOWNFORCE (affects load transfer, not drag!)
 #define USE_KNOWN_DOWNFORCE 1         // 1 = use known downforce formula, 0 = ignore downforce
-#define AERO_CLA           4.0        // Lift coefficient * reference area in m² - DOWNFORCE
-#define AERO_DIST          0.45       // Aerodynamic distribution to rear axle 
+#define AERO_CLA           3.73        // Lift coefficient * reference area in m² - DOWNFORCE
+#define AERO_DIST_FRONT    0.51
+#define AERO_DIST          (1 - AERO_DIST_FRONT)       // Aerodynamic distribution to rear axle 
 #define AIR_DENSITY        1.225      // kg/m³ (sea level, 15°C)
 
 // Aerodynamics - DRAG (affects coastdown resistance)
-#define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
-#define AERO_CDA           0          // Drag coefficient × Area (m²) - total CdA of vehicle
+#define USE_KNOWN_DRAG     1          // 1 = use known drag formula, 0 = fit from coastdown
+#define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
 #define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
@@ -62,8 +64,8 @@ namespace fs = std::filesystem;
 #define MIN_SPEED_FOR_FX   10        // only compute Fx/slip curves above this speed (km/h)
 
 // Segment detection thresholds
-#define TPS_WOT_MIN        90.0       // WOT segment definition
-#define TPS_COAST_MAX      2.0        // coastdown detection threshold
+#define TPS_WOT_MIN        100.0       // WOT segment definition
+#define TPS_COAST_MAX      0.0        // coastdown detection threshold
 #define COAST_MIN_SPEED    5.0       // only trust coastdown above this speed (km/h) 
 #define COAST_MIN_DECEL    -0.05      // must be decelerating at least a little (m/s^2)
 #define COAST_MAX_DECEL    -5.0       // ignore huge braking events (m/s^2), keep it "coast-ish"
@@ -111,7 +113,7 @@ namespace fs = std::filesystem;
 #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear column changes
 
 // WOT acceleration filtering
-#define WOT_MIN_ACCEL_MPS2     0.05    // Minimum acceleration for valid WOT sample (m/s²)
+#define WOT_MIN_ACCEL_MPS2     6.5    // Minimum acceleration for valid WOT sample (m/s²)
 
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width
@@ -122,7 +124,7 @@ namespace fs = std::filesystem;
 #define SLIP_DIFF_MIN      -0.5      // km/h 
 #define SLIP_DIFF_MAX      120.0      // km/h
 
-#define SPEED_BIN_W       2.5        // (km/h) speed bin width for optimal slip map
+#define SPEED_BIN_W       5        // (km/h) speed bin width for optimal slip map
 #define SPEED_MIN_BIN      0.0
 #define SPEED_MAX_BIN      150.0      // km/h
 
