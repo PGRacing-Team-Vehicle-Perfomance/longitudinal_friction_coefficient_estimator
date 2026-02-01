@@ -427,7 +427,7 @@ Road load model: **F_road = A + B·v + C·v²**
 #define GEAR_CHANGE_FILTER_MODE_COAST  2
 
 // Configure auto mode settings
-#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0    // Buffer for up to 5000ms worth of samples
+#define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0    // Keep 5 seconds of samples in buffer for retrospective rejection
 #define WOT_PRE_SHIFT_MARGIN           0.05   // 50ms before shift
 #define WOT_POST_SHIFT_MARGIN          0.1    // 100ms after shift
 #define COAST_PRE_SHIFT_MARGIN         0.1    // 100ms before shift
