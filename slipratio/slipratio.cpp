@@ -298,7 +298,7 @@ vector<BinStats> computeBinnedStats(const vector<double>& values, const vector<d
 // =========================
 struct GearShiftState {
     bool isShifting;           // true if gear_change_time > threshold
-    double shiftStartTime;     // timestamp when shift started (gear_change_time went above threshold)
+    double shiftStartTime;     // timestamp when shift started (reserved for future enhancements)
     double shiftCompleteTime;  // timestamp when shift completed (gear_change_time dropped)
 
     GearShiftState() : isShifting(false), shiftStartTime(-999.0), shiftCompleteTime(-999.0) {}
