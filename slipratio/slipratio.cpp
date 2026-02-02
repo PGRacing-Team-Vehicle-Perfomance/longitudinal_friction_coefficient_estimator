@@ -109,7 +109,7 @@ namespace fs = std::filesystem;
 #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0   // Keep samples in buffer for retrospective rejection (seconds)
 
 // Margins around gear change event (in seconds)
-#define WOT_PRE_SHIFT_MARGIN           0.05   // Additional margin BEFORE shift starts for WOT
+#define WOT_PRE_SHIFT_MARGIN           0.1   // Additional margin BEFORE shift starts for WOT
 #define WOT_POST_SHIFT_MARGIN          0.1    // Additional margin AFTER shift completes for WOT
 #define COAST_PRE_SHIFT_MARGIN         0.1    // Additional margin BEFORE shift starts for coastdown
 #define COAST_POST_SHIFT_MARGIN        1.0    // Additional margin AFTER shift completes for coastdown
@@ -149,6 +149,11 @@ namespace fs = std::filesystem;
 #define OUT_3D_MU_PLOT_DATA_FILE   "out_3d_mu_plot_data.csv"
 #define OUT_3D_PLOT_DATA_RL_FILE   "out_3d_plot_data_loaded_radius.csv"
 #define OUT_3D_MU_PLOT_DATA_RL_FILE "out_3d_mu_plot_data_loaded_radius.csv"
+#define OUT_3D_SLIP_FX_FZ_RL_FILE  "out_3d_slip_fx_fz_loaded_radius.csv"
+#define OUT_3D_SLIP_MU_FZ_RL_FILE  "out_3d_slip_mu_fz_loaded_radius.csv"
+#define OUT_3D_SLIP_FX_AX_RL_FILE  "out_3d_slip_fx_ax_loaded_radius.csv"
+#define OUT_3D_SLIP_MU_AX_RL_FILE  "out_3d_slip_mu_ax_loaded_radius.csv"
+#define OUT_3D_SLIP_SPEED_FZ_RL_FILE "out_3d_slip_speed_fz_loaded_radius.csv"
 
 // Directories
 #define CAR_DATA_DIR       "car_data"
@@ -188,6 +193,7 @@ struct CarData {
     vector<double> slipRLSamples_Fx;       // corresponding Fx values
     vector<double> slipRLSamples_speed;    // corresponding speed values
     vector<double> slipRLSamples_Fz;       // corresponding Fz values (rear axle)
+    vector<double> slipRLSamples_ax;       // corresponding ax values (longitudinal acceleration)
 };
 
 // =========================
@@ -774,6 +780,12 @@ bool loadCarData(const string& carName, CarData& car) {
                 car.slipRLSamples_Fx.push_back(stod(parts[1]));
                 car.slipRLSamples_speed.push_back(stod(parts[2]));
                 car.slipRLSamples_Fz.push_back(stod(parts[3]));
+                // ax is optional for backward compatibility
+                if (parts.size() >= 5) {
+                    car.slipRLSamples_ax.push_back(stod(parts[4]));
+                } else {
+                    car.slipRLSamples_ax.push_back(0.0);  // unknown ax
+                }
             }
         }
     }
@@ -808,13 +820,18 @@ bool saveCarData(const CarData& car) {
             << car.slipRelSamples_Fz[i] << "\n";
     }
 
-    // Save RAW slip loaded radius data (NEW method: slip, Fx, speed, Fz)
+    // Save RAW slip loaded radius data (NEW method: slip, Fx, speed, Fz, ax)
     file << "[SlipLoadedRadiusRawData]\n";
     for (size_t i = 0; i < car.slipRLSamples_slip.size(); i++) {
         file << car.slipRLSamples_slip[i] << ","
             << car.slipRLSamples_Fx[i] << ","
             << car.slipRLSamples_speed[i] << ","
-            << car.slipRLSamples_Fz[i] << "\n";
+            << car.slipRLSamples_Fz[i];
+        // Only write ax if available
+        if (i < car.slipRLSamples_ax.size()) {
+            file << "," << car.slipRLSamples_ax[i];
+        }
+        file << "\n";
     }
 
     file.close();
@@ -888,7 +905,8 @@ void mergeSlipData(CarData& existingCar,
 
 void mergeSlipRLData(CarData& existingCar,
                      const vector<double>& newSlipRL, const vector<double>& newFx,
-                     const vector<double>& newSpeed, const vector<double>& newFz) {
+                     const vector<double>& newSpeed, const vector<double>& newFz,
+                     const vector<double>& newAx) {
     existingCar.slipRLSamples_slip.insert(existingCar.slipRLSamples_slip.end(),
                                           newSlipRL.begin(), newSlipRL.end());
     existingCar.slipRLSamples_Fx.insert(existingCar.slipRLSamples_Fx.end(),
@@ -897,6 +915,8 @@ void mergeSlipRLData(CarData& existingCar,
                                            newSpeed.begin(), newSpeed.end());
     existingCar.slipRLSamples_Fz.insert(existingCar.slipRLSamples_Fz.end(),
                                         newFz.begin(), newFz.end());
+    existingCar.slipRLSamples_ax.insert(existingCar.slipRLSamples_ax.end(),
+                                        newAx.begin(), newAx.end());
 }
 
 // Add this interpolation helper function before the FileData struct (around line 720)
@@ -2703,6 +2723,518 @@ void generate3DMuScatterPlotRL(const string& carName,
 }
 
 // =========================
+// Generate 3D Scatter Plot - Slip vs Fx vs Fz (LOADED RADIUS)
+// =========================
+void generate3DSlipFxFzRL(const string& carName,
+                          const vector<double>& rawSlips, const vector<double>& rawFx, 
+                          const vector<double>& rawFz) {
+    
+    string csvFilename = OUT_3D_SLIP_FX_FZ_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "slip_ratio_loaded_radius,Fx_N,Fz_N\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        if (i >= rawFz.size()) break;
+        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
+        if (rawFz[i] < 100.0) continue;
+        
+        csv << fixed << setprecision(6) 
+            << rawSlips[i] << "," << rawFx[i] << "," << rawFz[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_slip_fx_fz_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Slip Ratio vs Fx vs Fz (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "fx = df['Fx_N'].values\n";
+    pyScript << "fz = df['Fz_N'].values\n\n";
+    
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n";
+    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(slips, fx, fz, c=fx, cmap='viridis', "
+             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Slip vs Fx vs Fz (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_slip_fx_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_slip_fx_fz_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Scatter Plot - Slip vs μ vs Fz (LOADED RADIUS)
+// =========================
+void generate3DSlipMuFzRL(const string& carName,
+                          const vector<double>& rawSlips, const vector<double>& rawFx, 
+                          const vector<double>& rawFz) {
+    
+    string csvFilename = OUT_3D_SLIP_MU_FZ_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "slip_ratio_loaded_radius,mu,Fz_N\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        if (i >= rawFz.size()) break;
+        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
+        if (rawFz[i] < 100.0) continue;
+        
+        double mu = rawFx[i] / rawFz[i];
+        
+        csv << fixed << setprecision(6) 
+            << rawSlips[i] << "," << mu << "," << rawFz[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_slip_mu_fz_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Slip Ratio vs μ vs Fz (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "mu = df['mu'].values\n";
+    pyScript << "fz = df['Fz_N'].values\n\n";
+    
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n";
+    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(slips, mu, fz, c=mu, cmap='plasma', "
+             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Slip vs μ vs Fz (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_slip_mu_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_slip_mu_fz_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Scatter Plot - Slip vs Fx vs ax (LOADED RADIUS)
+// =========================
+void generate3DSlipFxAxRL(const string& carName,
+                          const vector<double>& rawSlips, const vector<double>& rawFx, 
+                          const vector<double>& rawAx) {
+    
+    string csvFilename = OUT_3D_SLIP_FX_AX_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "slip_ratio_loaded_radius,Fx_N,ax_mps2\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        if (i >= rawAx.size()) break;
+        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawAx[i])) continue;
+        
+        csv << fixed << setprecision(6) 
+            << rawSlips[i] << "," << rawFx[i] << "," << rawAx[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_slip_fx_ax_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Slip Ratio vs Fx vs Acceleration (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "fx = df['Fx_N'].values\n";
+    pyScript << "ax_vals = df['ax_mps2'].values\n\n";
+    
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n";
+    pyScript << "print(f'ax range: {ax_vals.min():.2f} - {ax_vals.max():.2f} m/s²')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(slips, fx, ax_vals, c=fx, cmap='viridis', "
+             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Acceleration ax [m/s²]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Slip vs Fx vs Acceleration (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_slip_fx_ax_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_slip_fx_ax_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Scatter Plot - Slip vs μ vs ax (LOADED RADIUS)
+// =========================
+void generate3DSlipMuAxRL(const string& carName,
+                          const vector<double>& rawSlips, const vector<double>& rawFx, 
+                          const vector<double>& rawFz, const vector<double>& rawAx) {
+    
+    string csvFilename = OUT_3D_SLIP_MU_AX_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "slip_ratio_loaded_radius,mu,ax_mps2\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        if (i >= rawFz.size() || i >= rawAx.size()) break;
+        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i]) || !isfinite(rawAx[i])) continue;
+        if (rawFz[i] < 100.0) continue;
+        
+        double mu = rawFx[i] / rawFz[i];
+        
+        csv << fixed << setprecision(6) 
+            << rawSlips[i] << "," << mu << "," << rawAx[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_slip_mu_ax_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Slip Ratio vs μ vs Acceleration (Loaded Radius Method)\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "mu = df['mu'].values\n";
+    pyScript << "ax_vals = df['ax_mps2'].values\n\n";
+    
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n";
+    pyScript << "print(f'ax range: {ax_vals.min():.2f} - {ax_vals.max():.2f} m/s²')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(slips, mu, ax_vals, c=mu, cmap='plasma', "
+             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Acceleration ax [m/s²]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Slip vs μ vs Acceleration (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_slip_mu_ax_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_slip_mu_ax_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
+// Generate 3D Scatter Plot - Slip vs Speed vs Fz (color: Fx) - LOADED RADIUS
+// =========================
+void generate3DSlipSpeedFzRL(const string& carName,
+                              const vector<double>& rawSlips, const vector<double>& rawSpeeds,
+                              const vector<double>& rawFz, const vector<double>& rawFx) {
+    
+    string csvFilename = OUT_3D_SLIP_SPEED_FZ_RL_FILE;
+    ofstream csv(csvFilename);
+    
+    if (!csv.is_open()) {
+        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        return;
+    }
+    
+    csv << "slip_ratio_loaded_radius,speed_kph,Fz_N,Fx_N\n";
+    
+    size_t validPoints = 0;
+    for (size_t i = 0; i < rawSlips.size(); i++) {
+        if (i >= rawFz.size() || i >= rawSpeeds.size()) break;
+        if (!isfinite(rawSlips[i]) || !isfinite(rawSpeeds[i]) || 
+            !isfinite(rawFz[i]) || !isfinite(rawFx[i])) continue;
+        if (rawFz[i] < 100.0) continue;
+        
+        csv << fixed << setprecision(6) 
+            << rawSlips[i] << "," << rawSpeeds[i] << "," 
+            << rawFz[i] << "," << rawFx[i] << "\n";
+        validPoints++;
+    }
+    
+    csv.close();
+    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
+    
+    string scriptName = "plot_3d_slip_speed_fz_loaded_radius.py";
+    ofstream pyScript(scriptName);
+    
+    if (!pyScript.is_open()) {
+        cerr << "Failed to create Python script.\n";
+        return;
+    }
+    
+    pyScript << "#!/usr/bin/env python3\n";
+    pyScript << "\"\"\"\n";
+    pyScript << "3D Scatter Plot: Slip Ratio vs Speed vs Fz (color: Fx) - Loaded Radius Method\n";
+    pyScript << "Data source: " << csvFilename << "\n";
+    pyScript << "\"\"\"\n\n";
+    
+    pyScript << "import pandas as pd\n";
+    pyScript << "import matplotlib.pyplot as plt\n";
+    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
+    pyScript << "import numpy as np\n\n";
+    
+    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
+    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    
+    pyScript << "try:\n";
+    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
+    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
+    pyScript << "except FileNotFoundError:\n";
+    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
+    pyScript << "    exit(1)\n\n";
+    
+    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
+    pyScript << "speeds = df['speed_kph'].values\n";
+    pyScript << "fz = df['Fz_N'].values\n";
+    pyScript << "fx = df['Fx_N'].values\n\n";
+    
+    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
+    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
+    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n";
+    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n\n";
+    
+    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
+    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    pyScript << "scatter = ax.scatter(slips, speeds, fz, c=fx, cmap='viridis', "
+             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    
+    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_ylabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: Slip vs Speed vs Fz (color: Fx) - {CAR_NAME} ({len(df)} points)', "
+             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
+    
+    pyScript << "plt.tight_layout()\n";
+    pyScript << "plt.savefig('plot_3d_slip_speed_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
+    pyScript << "print('Plot saved as: plot_3d_slip_speed_fz_loaded_radius.png')\n";
+    pyScript << "plt.show()\n";
+    
+    pyScript.close();
+    
+    cout << "✓ Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+// =========================
 // Interactive Plot Menu (Updated)
 // =========================
 
@@ -2721,6 +3253,11 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
         cout << "║  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          ║\n";
         cout << "║  6. Generate 3D scatter plot (μ, LOADED RADIUS)           ║\n";
         cout << "║  7. View coastdown data and fitted curve                  ║\n";
+        cout << "║  8. 3D: Slip vs Fx vs Fz (LOADED RADIUS)                  ║\n";
+        cout << "║  9. 3D: Slip vs μ vs Fz (LOADED RADIUS)                   ║\n";
+        cout << "║  10. 3D: Slip vs Fx vs ax (LOADED RADIUS)                 ║\n";
+        cout << "║  11. 3D: Slip vs μ vs ax (LOADED RADIUS)                  ║\n";
+        cout << "║  12. 3D: Slip vs Speed vs Fz, color: Fx (LOADED RADIUS)   ║\n";
         cout << "║  0. Exit plotter                                           ║\n";
         cout << "╚════════════════════════════════════════════════════════════╝\n";
         cout << "Choice: ";
@@ -2805,6 +3342,51 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
         }
         else if (menuChoice == 7) {
             generateCoastdownPlot(car);
+        }
+        else if (menuChoice == 8) {
+            if (car.slipRLSamples_Fz.empty()) {
+                cout << "\nError: No Fz data available for LOADED RADIUS method.\n";
+            } else {
+                generate3DSlipFxFzRL(car.name,
+                                     car.slipRLSamples_slip, car.slipRLSamples_Fx,
+                                     car.slipRLSamples_Fz);
+            }
+        }
+        else if (menuChoice == 9) {
+            if (car.slipRLSamples_Fz.empty()) {
+                cout << "\nError: No Fz data available for LOADED RADIUS method.\n";
+            } else {
+                generate3DSlipMuFzRL(car.name,
+                                     car.slipRLSamples_slip, car.slipRLSamples_Fx,
+                                     car.slipRLSamples_Fz);
+            }
+        }
+        else if (menuChoice == 10) {
+            if (car.slipRLSamples_ax.empty()) {
+                cout << "\nError: No acceleration data available. Please reprocess input files.\n";
+            } else {
+                generate3DSlipFxAxRL(car.name,
+                                     car.slipRLSamples_slip, car.slipRLSamples_Fx,
+                                     car.slipRLSamples_ax);
+            }
+        }
+        else if (menuChoice == 11) {
+            if (car.slipRLSamples_Fz.empty() || car.slipRLSamples_ax.empty()) {
+                cout << "\nError: No Fz or acceleration data available. Please reprocess input files.\n";
+            } else {
+                generate3DSlipMuAxRL(car.name,
+                                     car.slipRLSamples_slip, car.slipRLSamples_Fx,
+                                     car.slipRLSamples_Fz, car.slipRLSamples_ax);
+            }
+        }
+        else if (menuChoice == 12) {
+            if (car.slipRLSamples_Fz.empty()) {
+                cout << "\nError: No Fz data available for LOADED RADIUS method.\n";
+            } else {
+                generate3DSlipSpeedFzRL(car.name,
+                                        car.slipRLSamples_slip, car.slipRLSamples_speed,
+                                        car.slipRLSamples_Fz, car.slipRLSamples_Fx);
+            }
         }
         else {
             cout << "Invalid choice.\n";
@@ -3641,7 +4223,7 @@ CarData currentCar;
                 cout << "Processing WOT from: " << fd.filename << "\n";
             }
 
-            vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz;
+            vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz, fileWotAx;
             vector<double> fileWotSlipRL;  // NEW: loaded radius slip
 
             // Initialize retrospective filter for WOT (if in auto mode)
@@ -3654,7 +4236,7 @@ CarData currentCar;
             // Store potential WOT samples with their indices
             vector<size_t> potentialWotIndices;
             struct PotentialSample {
-                double slipRel, slipRL, fx, speed, fz;
+                double slipRel, slipRL, fx, speed, fz, ax;
                 bool hasSlipRel, hasSlipRL;
             };
             vector<PotentialSample> potentialSamples;
@@ -3749,6 +4331,7 @@ CarData currentCar;
                         ps.fx = Fx;
                         ps.speed = vF;
                         ps.fz = fzR;
+                        ps.ax = ax;
                         ps.hasSlipRel = isfinite(slipRel);
                         ps.hasSlipRL = isfinite(slipRL);
                         potentialSamples.push_back(ps);
@@ -3770,6 +4353,7 @@ CarData currentCar;
                                 fileWotFx.push_back(releasedSample.fx);
                                 fileWotSpeed.push_back(releasedSample.speed);
                                 fileWotFz.push_back(releasedSample.fz);
+                                fileWotAx.push_back(releasedSample.ax);
                                 totalWotAccepted++;
                                 
                                 // Add to 2D grid - OLD method
@@ -3824,6 +4408,7 @@ CarData currentCar;
                                 fileWotFx.push_back(Fx);
                                 fileWotSpeed.push_back(vF);
                                 fileWotFz.push_back(fzR);
+                                fileWotAx.push_back(ax);
                                 totalWotAccepted++;
 
                                 // Add to combined 2D grid - OLD method
@@ -3870,6 +4455,7 @@ CarData currentCar;
                         fileWotFx.push_back(sample.fx);
                         fileWotSpeed.push_back(sample.speed);
                         fileWotFz.push_back(sample.fz);
+                        fileWotAx.push_back(sample.ax);
                         totalWotAccepted++;
                         
                         // Add to 2D grid - OLD method
@@ -3910,27 +4496,32 @@ CarData currentCar;
     mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
     
     // Merge into car data - NEW loaded radius method
-    // Need to align Fx, Speed, Fz with slipRL samples
-    vector<double> alignedRLFx, alignedRLSpeed, alignedRLFz;
+    // Need to align Fx, Speed, Fz, Ax with slipRL samples
+    vector<double> alignedRLFx, alignedRLSpeed, alignedRLFz, alignedRLAx;
     if (fileWotSlipRL.size() == fileWotSlipRel.size()) {
         // They should be same size if both methods succeeded
         alignedRLFx = fileWotFx;
         alignedRLSpeed = fileWotSpeed;
         alignedRLFz = fileWotFz;
+        alignedRLAx = fileWotAx;
     } else {
         // In case of mismatch, we need to re-align
         // This shouldn't happen normally, but handle gracefully
         alignedRLFx.resize(fileWotSlipRL.size());
         alignedRLSpeed.resize(fileWotSlipRL.size());
         alignedRLFz.resize(fileWotSlipRL.size());
+        alignedRLAx.resize(fileWotSlipRL.size());
         size_t minSize = min(fileWotSlipRL.size(), fileWotFx.size());
         for (size_t i = 0; i < minSize; i++) {
             alignedRLFx[i] = fileWotFx[i];
             alignedRLSpeed[i] = fileWotSpeed[i];
             alignedRLFz[i] = fileWotFz[i];
+            if (i < fileWotAx.size()) {
+                alignedRLAx[i] = fileWotAx[i];
+            }
         }
     }
-    mergeSlipRLData(currentCar, fileWotSlipRL, alignedRLFx, alignedRLSpeed, alignedRLFz);
+    mergeSlipRLData(currentCar, fileWotSlipRL, alignedRLFx, alignedRLSpeed, alignedRLFz, alignedRLAx);
 
     if (processAllFiles) {
         cout << "  -> " << fileWotSlipRel.size() << " WOT samples (OLD method)\n";
