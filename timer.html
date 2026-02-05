@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Custom Timer Application</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            padding: 40px;
+            max-width: 600px;
+            width: 100%;
+        }
+
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 2.5em;
+        }
+
+        .section {
+            margin-bottom: 30px;
+        }
+
+        .section-title {
+            color: #667eea;
+            font-size: 1.3em;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+        }
+
+        .settings-group {
+            background: #f7f7f7;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+
+        label {
+            display: block;
+            color: #555;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        input[type="number"] {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            font-size: 1.1em;
+            transition: border-color 0.3s;
+        }
+
+        input[type="number"]:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .help-text {
+            color: #888;
+            font-size: 0.9em;
+            margin-top: 5px;
+        }
+
+        .timer-display {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 40px;
+            border-radius: 15px;
+            text-align: center;
+            margin: 20px 0;
+        }
+
+        .timer-time {
+            font-size: 4em;
+            font-weight: bold;
+            font-family: 'Courier New', monospace;
+            margin-bottom: 10px;
+        }
+
+        .timer-label {
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+
+        .controls {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 15px 30px;
+            border: none;
+            border-radius: 8px;
+            font-size: 1.1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            color: white;
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+        }
+
+        button:active {
+            transform: translateY(0);
+        }
+
+        .btn-start {
+            background: #10b981;
+        }
+
+        .btn-start:hover {
+            background: #059669;
+        }
+
+        .btn-stop {
+            background: #ef4444;
+        }
+
+        .btn-stop:hover {
+            background: #dc2626;
+        }
+
+        .btn-reset {
+            background: #f59e0b;
+        }
+
+        .btn-reset:hover {
+            background: #d97706;
+        }
+
+        .btn-save {
+            background: #667eea;
+            width: 100%;
+        }
+
+        .btn-save:hover {
+            background: #5568d3;
+        }
+
+        .info-box {
+            background: #e0e7ff;
+            border-left: 4px solid #667eea;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 20px;
+        }
+
+        .info-box strong {
+            color: #667eea;
+        }
+
+        @media (max-width: 600px) {
+            .container {
+                padding: 20px;
+            }
+
+            h1 {
+                font-size: 2em;
+            }
+
+            .timer-time {
+                font-size: 3em;
+            }
+
+            button {
+                padding: 12px 20px;
+                font-size: 1em;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>⏱️ Custom Timer</h1>
+
+        <!-- Settings Section -->
+        <div class="section">
+            <div class="section-title">⚙️ Settings</div>
+            <div class="settings-group">
+                <label for="secondDuration">Custom Second Duration (in real seconds):</label>
+                <input 
+                    type="number" 
+                    id="secondDuration" 
+                    min="0.1" 
+                    step="0.1" 
+                    value="1.0"
+                    placeholder="Enter duration in seconds"
+                >
+                <p class="help-text">
+                    Example: Enter "2" to make each custom second last 2 real seconds.
+                    Enter "0.5" to make each custom second last half a real second.
+                </p>
+                <button class="btn-save" onclick="saveSettings()">💾 Save Settings</button>
+            </div>
+            
+            <div class="info-box">
+                <strong>Current Setting:</strong> 1 custom second = <span id="currentSetting">1.0</span> real second(s)
+            </div>
+        </div>
+
+        <!-- Timer Section -->
+        <div class="section">
+            <div class="section-title">⏰ Timer</div>
+            <div class="timer-display">
+                <div class="timer-time" id="timerDisplay">00:00:00</div>
+                <div class="timer-label">Custom Time Elapsed</div>
+            </div>
+            
+            <div class="controls">
+                <button class="btn-start" onclick="startTimer()">▶️ Start</button>
+                <button class="btn-stop" onclick="stopTimer()">⏸️ Stop</button>
+                <button class="btn-reset" onclick="resetTimer()">🔄 Reset</button>
+            </div>
+
+            <div class="info-box" style="margin-top: 20px;">
+                <strong>Real Time Elapsed:</strong> <span id="realTimeDisplay">00:00:00</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Timer state
+        let customSecondDuration = 1.0; // Default: 1 custom second = 1 real second
+        let timerInterval = null;
+        let startTime = null;
+        let elapsedMilliseconds = 0;
+        let isRunning = false;
+
+        // Load settings from localStorage on page load
+        window.addEventListener('DOMContentLoaded', function() {
+            const savedDuration = localStorage.getItem('customSecondDuration');
+            if (savedDuration !== null) {
+                customSecondDuration = parseFloat(savedDuration);
+                document.getElementById('secondDuration').value = customSecondDuration;
+                updateCurrentSetting();
+            }
+        });
+
+        // Save settings to localStorage
+        function saveSettings() {
+            const input = document.getElementById('secondDuration');
+            const value = parseFloat(input.value);
+            
+            if (isNaN(value) || value <= 0) {
+                alert('Please enter a valid positive number for the custom second duration.');
+                return;
+            }
+            
+            customSecondDuration = value;
+            localStorage.setItem('customSecondDuration', customSecondDuration);
+            updateCurrentSetting();
+            alert('Settings saved successfully!');
+        }
+
+        // Update the current setting display
+        function updateCurrentSetting() {
+            document.getElementById('currentSetting').textContent = customSecondDuration.toFixed(1);
+        }
+
+        // Format time in HH:MM:SS
+        function formatTime(totalSeconds) {
+            const hours = Math.floor(totalSeconds / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = Math.floor(totalSeconds % 60);
+            
+            return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+        }
+
+        // Update timer display
+        function updateDisplay() {
+            const realSeconds = elapsedMilliseconds / 1000;
+            const customSeconds = realSeconds / customSecondDuration;
+            
+            document.getElementById('timerDisplay').textContent = formatTime(customSeconds);
+            document.getElementById('realTimeDisplay').textContent = formatTime(realSeconds);
+        }
+
+        // Start the timer
+        function startTimer() {
+            if (isRunning) {
+                return;
+            }
+            
+            isRunning = true;
+            startTime = Date.now() - elapsedMilliseconds;
+            
+            timerInterval = setInterval(function() {
+                elapsedMilliseconds = Date.now() - startTime;
+                updateDisplay();
+            }, 50); // Update every 50ms for smooth display
+        }
+
+        // Stop the timer
+        function stopTimer() {
+            if (!isRunning) {
+                return;
+            }
+            
+            isRunning = false;
+            clearInterval(timerInterval);
+            timerInterval = null;
+        }
+
+        // Reset the timer
+        function resetTimer() {
+            stopTimer();
+            elapsedMilliseconds = 0;
+            updateDisplay();
+        }
+    </script>
+</body>
+</html>
