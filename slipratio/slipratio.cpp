@@ -40,7 +40,7 @@ namespace fs = std::filesystem;
 #define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
-#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
+#define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
 #define PREDEFINED_ROAD_LOAD_B    0 // 10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
@@ -74,26 +74,21 @@ namespace fs = std::filesystem;
 #define COAST_MIN_DECEL    -0.05      // must be decelerating at least a little (m/s^2)
 #define COAST_MAX_DECEL    -5.0       // ignore huge braking events (m/s^2), keep it "coast-ish"
 
-// OPTIONAL: Advanced coastdown filtering (0 = disabled, 1 = enabled)
-#define USE_ADVANCED_COASTDOWN_FILTER 0
+// OPTIONAL: Coastdown filtering with brake and yaw detection
+#define USE_COASTDOWN_BRAKE_YAW_FILTER 1      // 1 = enable brake and yaw filtering
 
-// Advanced coastdown filter weights (only used if USE_ADVANCED_COASTDOWN_FILTER = 1)
-#define COASTDOWN_MIN_GEAR            5       // Minimum gear for coastdown
-#define COASTDOWN_ALLOW_NEUTRAL       1       // 1 = accept neutral (gear=0)
-#define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear change to reject
-#define COASTDOWN_RPM_IDLE_MIN        800.0   // RPM range for idle/neutral
-#define COASTDOWN_RPM_IDLE_MAX        1200.0
-// Weighted scoring: higher score = better coastdown point
-#define COASTDOWN_WEIGHT_GEAR         0.4     // Weight for gear appropriateness
-#define COASTDOWN_WEIGHT_DECEL        0.3     // Weight for deceleration consistency
-#define COASTDOWN_WEIGHT_RPM          0.3     // Weight for RPM (lower = better)
-#define COASTDOWN_MIN_SCORE           0.5     // Minimum weighted score to accept point
+// Brake filter thresholds
+#define COASTDOWN_MAX_BRAKE_PRESSURE   0.0    // Maximum brake pressure bar to accept
+
+// Yaw rate filter thresholds
+#define COASTDOWN_MAX_YAW_RATE         0.5    // Maximum yaw rate (deg/s) to accept
+#define COASTDOWN_MAX_ABS_YAW_RATE     0.5    // Maximum absolute yaw rate (deg/s)
 
 // OPTIONAL: Input data interpolation (0 = disabled, 1 = enabled)
 #define USE_DATA_INTERPOLATION        1          // 1 = interpolate input data to uniform sample rate
 #define AUTO_DETECT_SAMPLE_RATE       1          // 1 = auto-detect sample rate from input data, 0 = use defined below
 #define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
-#define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
+#define INTERPOLATION_METHOD_LINEAR   0          // 1 = linear, 0 = nearest neighbor
 
 // =========================
 // Gear Change Filtering Configuration
@@ -124,7 +119,7 @@ namespace fs = std::filesystem;
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width (OLD method)
 #define SLIP_REL_MIN       -0.20
-#define SLIP_REL_MAX       10.00
+#define SLIP_REL_MAX       1.50
 
 #define SLIP_RL_BIN_W      0.01       // slip ratio bin width (NEW loaded radius method)
 #define SLIP_RL_MIN        -0.20
@@ -197,59 +192,37 @@ struct CarData {
 };
 
 // =========================
-// Helper: Compute weighted coastdown score
+// Helper: Check brake and yaw for coastdown validity
 // =========================
-double computeCoastdownScore(int gear, double ax_mps2, double rpm, bool hasGear, bool hasRPM) {
-    if (!USE_ADVANCED_COASTDOWN_FILTER) return 1.0; // Always accept if filter disabled
+bool isValidCoastdownSample(double brakeFront, double brakeRear, double gyroZ_deg, 
+                            double yawFront_rad, double yawRear_rad,
+                            bool hasBrakeFront, bool hasBrakeRear, 
+                            bool hasGyro, bool hasYawFront, bool hasYawRear) {
+    if (!USE_COASTDOWN_BRAKE_YAW_FILTER) return true; // Always accept if filter disabled
     
-    double gearScore = 0.0;
-    double decelScore = 0.0;
-    double rpmScore = 0.0;
-    
-    // Gear score
-    if (hasGear) {
-        if (COASTDOWN_ALLOW_NEUTRAL && gear == 0) {
-            gearScore = 1.0; // Perfect: neutral
-        } else if (gear >= COASTDOWN_MIN_GEAR) {
-            gearScore = 0.8; // Good: high gear
-        } else if (gear > 0) {
-            gearScore = 0.3; // Poor: low gear (engine braking)
-        } else {
-            gearScore = 0.0; // Unknown gear
-        }
-    } else {
-        gearScore = 0.5; // No gear data, neutral score
+    // Reject if ANY brake pressure exceeds threshold (most conservative)
+    if (hasBrakeFront && brakeFront > COASTDOWN_MAX_BRAKE_PRESSURE) {
+        return false;
+    }
+    if (hasBrakeRear && brakeRear > COASTDOWN_MAX_BRAKE_PRESSURE) {
+        return false;
     }
     
-    // Deceleration score (smoother decel = better)
-    double decelMag = fabs(ax_mps2);
-    if (decelMag >= fabs(COAST_MIN_DECEL) && decelMag <= fabs(COAST_MAX_DECEL)) {
-        // Normalize: closer to gentle decel = higher score
-        decelScore = 1.0 - (decelMag - fabs(COAST_MIN_DECEL)) / 
-                           (fabs(COAST_MAX_DECEL) - fabs(COAST_MIN_DECEL));
+    // Check yaw rate from all sensors (convert rad/s to deg/s for consistency)
+    // Reject if ANY sensor shows excessive yaw rate
+    const double RAD_TO_DEG = 180.0 / 3.14159265359;
+    
+    if (hasGyro && fabs(gyroZ_deg) > COASTDOWN_MAX_YAW_RATE) {
+        return false;
+    }
+    if (hasYawFront && fabs(yawFront_rad * RAD_TO_DEG) > COASTDOWN_MAX_YAW_RATE) {
+        return false;
+    }
+    if (hasYawRear && fabs(yawRear_rad * RAD_TO_DEG) > COASTDOWN_MAX_YAW_RATE) {
+        return false;
     }
     
-    // RPM score (lower RPM when in gear = less engine braking)
-    if (hasRPM && rpm > 0) {
-        if (rpm >= COASTDOWN_RPM_IDLE_MIN && rpm <= COASTDOWN_RPM_IDLE_MAX) {
-            rpmScore = 1.0; // Idle RPM - perfect
-        } else if (rpm < COASTDOWN_RPM_IDLE_MIN) {
-            rpmScore = 0.9; // Below idle (impossible, but handle gracefully)
-        } else {
-            // Higher RPM = more engine braking = lower score
-            // Assume linear decay from idle to 5000 RPM
-            rpmScore = max(0.0, 1.0 - (rpm - COASTDOWN_RPM_IDLE_MAX) / 4000.0);
-        }
-    } else {
-        rpmScore = 0.5; // No RPM data
-    }
-    
-    // Weighted score
-    double totalScore = COASTDOWN_WEIGHT_GEAR * gearScore +
-                       COASTDOWN_WEIGHT_DECEL * decelScore +
-                       COASTDOWN_WEIGHT_RPM * rpmScore;
-    
-    return totalScore;
+    return true;
 }
 
 // =========================
@@ -517,6 +490,20 @@ static int findColByKey(const vector<string>& header, const vector<string>& keys
         }
     }
     return -1;
+}
+
+// Find ALL columns matching any of the keys (for multiple sensors)
+static vector<int> findAllColsByKey(const vector<string>& header, const vector<string>& keys) {
+    vector<int> cols;
+    for (size_t i = 0; i < header.size(); i++) {
+        for (const string& k : keys) {
+            if (header[i].find(k) != string::npos) {
+                cols.push_back((int)i);
+                break;  // Don't add same column multiple times
+            }
+        }
+    }
+    return cols;
 }
 
 // =========================
@@ -2082,6 +2069,307 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
 }
 
 // =========================
+// Cross-correlation helper for time synchronization
+// =========================
+
+// Compute cross-correlation between two signals
+double computeCrossCorrelation(const vector<double>& signal1, const vector<double>& signal2, int shift) {
+    if (shift < 0 || shift >= (int)signal1.size() || shift >= (int)signal2.size()) {
+        return 0.0;
+    }
+    
+    size_t n = min(signal1.size() - shift, signal2.size());
+    if (n < 10) return 0.0;  // Not enough overlap
+    
+    // Calculate mean
+    double mean1 = 0.0, mean2 = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        mean1 += signal1[i + shift];
+        mean2 += signal2[i];
+    }
+    mean1 /= n;
+    mean2 /= n;
+    
+    // Calculate correlation coefficient
+    double numerator = 0.0;
+    double denom1 = 0.0, denom2 = 0.0;
+    
+    for (size_t i = 0; i < n; i++) {
+        double diff1 = signal1[i + shift] - mean1;
+        double diff2 = signal2[i] - mean2;
+        numerator += diff1 * diff2;
+        denom1 += diff1 * diff1;
+        denom2 += diff2 * diff2;
+    }
+    
+    if (denom1 < 1e-10 || denom2 < 1e-10) return 0.0;
+    
+    return numerator / sqrt(denom1 * denom2);
+}
+
+// Compute numerical derivative (central difference)
+vector<double> computeDerivative(const vector<double>& times, const vector<double>& values) {
+    vector<double> derivative(values.size(), 0.0);
+    
+    if (values.size() < 3) return derivative;
+    
+    // Forward difference for first point
+    derivative[0] = (values[1] - values[0]) / (times[1] - times[0]);
+    
+    // Central difference for middle points
+    for (size_t i = 1; i < values.size() - 1; i++) {
+        double dt = times[i + 1] - times[i - 1];
+        if (dt > 1e-10) {
+            derivative[i] = (values[i + 1] - values[i - 1]) / dt;
+        }
+    }
+    
+    // Backward difference for last point
+    size_t last = values.size() - 1;
+    derivative[last] = (values[last] - values[last - 1]) / (times[last] - times[last - 1]);
+    
+    return derivative;
+}
+
+// =========================
+// Time Synchronization Function
+// =========================
+
+void fixInputFileTimeSynchronization(const string& inputFilePath) {
+    cout << "\n=== Time Synchronization Tool ===\n";
+    cout << "Analyzing: " << inputFilePath << "\n\n";
+    
+    ifstream in(inputFilePath);
+    if (!in.is_open()) {
+        cerr << "Error: Cannot open file: " << inputFilePath << "\n";
+        return;
+    }
+    
+    string line;
+    if (!getline(in, line)) {
+        cerr << "Error: Empty file\n";
+        return;
+    }
+    
+    vector<string> header = parseCSVLine(stripBOM(line));
+    
+    // Find columns
+    int cTime = findColByKey(header, { "Time" });
+    int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
+    int cGyroZ = findColByKey(header, { "gyroscope_racebox_z", "gyro_z" });
+    int cYawFront = findColByKey(header, { "yaw_rate_front" });
+    int cYawRear = findColByKey(header, { "yaw_rate_rear" });
+    int cFL = findColByKey(header, { "front_left_speed" });
+    int cFR = findColByKey(header, { "front_right_speed" });
+    int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed", "speed" });
+    
+    if (cTime < 0 || cAx < 0) {
+        cerr << "Error: Missing required columns (Time, accelerometer_racebox_x)\n";
+        return;
+    }
+    
+    bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0);
+    bool hasGPSSpeed = (cGPSSpeed >= 0);
+    
+    if (!hasWheelSpeeds && !hasGPSSpeed) {
+        cerr << "Error: No speed data found (need wheel speeds or GPS speed)\n";
+        return;
+    }
+    
+    cout << "Reading data...\n";
+    
+    // Read all data
+    vector<double> times, ax_racebox, speeds, gyroZ, yawFront, yawRear;
+    vector<vector<string>> allRows;
+    
+    double t0_ms = 0.0;
+    bool haveT0 = false;
+    
+    while (getline(in, line)) {
+        if (line.empty()) continue;
+        
+        vector<string> row = parseCSVLine(line);
+        allRows.push_back(row);
+        
+        if (cTime >= (int)row.size()) continue;
+        
+        double timeVal = 0;
+        if (!toDouble(row[cTime], timeVal)) continue;
+        
+        if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
+        double tsec = (timeVal - t0_ms) / 1000.0;
+        times.push_back(tsec);
+        
+        // Read accelerometer (racebox)
+        double ax = 0;
+        if (cAx < (int)row.size() && toDouble(row[cAx], ax)) {
+            if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
+            ax_racebox.push_back(ax);
+        } else {
+            ax_racebox.push_back(0.0);
+        }
+        
+        // Read speed
+        double speed = 0;
+        if (hasWheelSpeeds) {
+            double fl = 0, fr = 0;
+            if (cFL < (int)row.size()) toDouble(row[cFL], fl);
+            if (cFR < (int)row.size()) toDouble(row[cFR], fr);
+            if (SPEED_INPUT_IS_KPH) {
+                speed = 0.5 * (fl + fr);
+            } else {
+                speed = 0.5 * (fl + fr) * MPS_TO_KPH;
+            }
+        } else if (hasGPSSpeed && cGPSSpeed < (int)row.size()) {
+            toDouble(row[cGPSSpeed], speed);
+        }
+        speeds.push_back(speed);
+        
+        // Read other racebox sensors (for later shifting)
+        if (cGyroZ >= 0 && cGyroZ < (int)row.size()) {
+            double val = 0;
+            toDouble(row[cGyroZ], val);
+            gyroZ.push_back(val);
+        }
+        if (cYawFront >= 0 && cYawFront < (int)row.size()) {
+            double val = 0;
+            toDouble(row[cYawFront], val);
+            yawFront.push_back(val);
+        }
+        if (cYawRear >= 0 && cYawRear < (int)row.size()) {
+            double val = 0;
+            toDouble(row[cYawRear], val);
+            yawRear.push_back(val);
+        }
+    }
+    in.close();
+    
+    if (times.size() < 100) {
+        cerr << "Error: Not enough data points (need at least 100)\n";
+        return;
+    }
+    
+    cout << "Loaded " << times.size() << " samples\n";
+    
+    // Compute acceleration from speed (derivative)
+    cout << "Computing acceleration from speed...\n";
+    vector<double> ax_from_speed = computeDerivative(times, speeds);
+    
+    // Convert from km/h/s to m/s²
+    for (auto& ax : ax_from_speed) {
+        ax *= KPH_TO_MPS;
+    }
+    
+    // Find optimal time shift using cross-correlation
+    cout << "Searching for optimal time shift...\n";
+    
+    int maxShiftSamples = min(500, (int)times.size() / 4);  // Search up to 500 samples or 25% of data
+    double bestCorrelation = -1.0;
+    int bestShift = 0;
+    
+    for (int shift = 0; shift < maxShiftSamples; shift++) {
+        double corr = computeCrossCorrelation(ax_racebox, ax_from_speed, shift);
+        
+        if (shift % 50 == 0 && shift > 0) {
+            cout << "  Shift " << shift << " samples (" 
+                 << fixed << setprecision(3) << (shift * (times[1] - times[0])) 
+                 << " s): correlation = " << corr << "\n";
+        }
+        
+        if (corr > bestCorrelation) {
+            bestCorrelation = corr;
+            bestShift = shift;
+        }
+    }
+    
+    double bestShiftTime = bestShift * (times[1] - times[0]);
+    
+    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+    cout << "║  SYNCHRONIZATION RESULTS                                           ║\n";
+    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+    cout << "║  Optimal time shift: " << fixed << setprecision(4) << bestShiftTime << " seconds";
+    cout << string(36 - to_string((int)(bestShiftTime * 1000)).length(), ' ') << "║\n";
+    cout << "║  Sample shift: " << bestShift << " samples";
+    cout << string(45 - to_string(bestShift).length(), ' ') << "║\n";
+    cout << "║  Correlation: " << setprecision(4) << bestCorrelation;
+    cout << string(49, ' ') << "║\n";
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n\n";
+    
+    if (bestCorrelation < 0.3) {
+        cout << "WARNING: Low correlation detected. Results may not be reliable.\n";
+        cout << "Continue anyway? (y/n): ";
+        char confirm;
+        cin >> confirm;
+        cin.ignore();
+        if (confirm != 'y' && confirm != 'Y') {
+            cout << "Cancelled.\n";
+            return;
+        }
+    }
+    
+    // Generate output filename
+    size_t lastSlash = inputFilePath.find_last_of("/\\");
+    size_t lastDot = inputFilePath.find_last_of(".");
+    string baseName = inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1);
+    string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_corrected.csv";
+    
+    cout << "Writing corrected file: " << outputFilePath << "\n";
+    
+    // Write corrected CSV
+    ofstream out(outputFilePath);
+    if (!out.is_open()) {
+        cerr << "Error: Cannot create output file\n";
+        return;
+    }
+    
+    // Write header
+    for (size_t i = 0; i < header.size(); i++) {
+        out << header[i];
+        if (i < header.size() - 1) out << ",";
+    }
+    out << "\n";
+    
+    // Write data with shifted racebox columns
+    for (size_t i = 0; i < allRows.size(); i++) {
+        vector<string> row = allRows[i];
+        
+        // Determine source index for racebox data (apply shift)
+        int sourceIdx = (int)i + bestShift;
+        bool useShiftedData = (sourceIdx >= 0 && sourceIdx < (int)allRows.size());
+        
+        for (size_t col = 0; col < row.size(); col++) {
+            // Check if this column is a racebox sensor
+            bool isRaceboxColumn = false;
+            if ((int)col == cAx || (int)col == cGyroZ || 
+                (int)col == cYawFront || (int)col == cYawRear) {
+                isRaceboxColumn = true;
+            }
+            
+            if (isRaceboxColumn && useShiftedData) {
+                // Use value from shifted position
+                out << allRows[sourceIdx][col];
+            } else if (isRaceboxColumn && !useShiftedData) {
+                // Outside valid range - write empty/zero
+                out << "";
+            } else {
+                // Non-racebox column - use original value
+                out << row[col];
+            }
+            
+            if (col < row.size() - 1) out << ",";
+        }
+        out << "\n";
+    }
+    
+    out.close();
+    
+    cout << "\n✓ Corrected file saved successfully!\n";
+    cout << "  Original: " << inputFilePath << "\n";
+    cout << "  Corrected: " << outputFilePath << "\n";
+    cout << "  Time shift applied: " << bestShiftTime << " seconds\n\n";
+}
+
+// =========================
 // Comparison Menu
 // =========================
 
@@ -3416,15 +3704,50 @@ for (size_t i = 0; i < savedCars.size(); i++) {
 cout << (savedCars.size() + 1) << " - Add new car\n";
 cout << (savedCars.size() + 2) << " - Delete a car\n";
 cout << (savedCars.size() + 3) << " - Compare cars\n";
-cout << (savedCars.size() + 4) << " - Quit\n\n";
+cout << (savedCars.size() + 4) << " - Fix input file time synchronization\n";
+cout << (savedCars.size() + 5) << " - Quit\n\n";
 
 cout << "Select option: ";
 int choice;
 cin >> choice;
 cin.ignore();
 
-if (choice == savedCars.size() + 4) {
+if (choice == savedCars.size() + 5) {
     cout << "Exiting...\n";
+    return 0;
+}
+
+if (choice == savedCars.size() + 4) {
+    // FIX INPUT FILE TIME SYNCHRONIZATION
+    vector<string> inputFiles = listInputFiles();
+    
+    if (inputFiles.empty()) {
+        cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
+        cout << "Press Enter to continue...";
+        cin.get();
+        return 0;
+    }
+    
+    cout << "\nSelect input file to fix:\n";
+    for (size_t i = 0; i < inputFiles.size(); i++) {
+        cout << (i + 1) << " - " << inputFiles[i] << "\n";
+    }
+    cout << "Choice: ";
+    
+    int fileChoice;
+    cin >> fileChoice;
+    cin.ignore();
+    
+    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+    
+    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+    fixInputFileTimeSynchronization(selectedFile);
+    
+    cout << "\nPress Enter to continue...";
+    cin.get();
     return 0;
 }
 
@@ -3747,12 +4070,28 @@ CarData currentCar;
         int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
         int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
         int cGearChangeTimeCol = findColByKey(header, { "gear_change_time" });
+        
+        // Find brake columns (front and rear separately)
+        int cBrakeFront = findColByKey(header, { "front_brake_pressure", "brake_front" });
+        int cBrakeRear = findColByKey(header, { "rear_brake_pressure", "brake_rear" });
+        
+        // Find yaw/gyro columns (gyroscope is in deg/s, yaw_rate is in rad/s)
+        int cGyroZ = findColByKey(header, { "gyroscope_racebox_z", "gyro_z" });
+        int cYawFront = findColByKey(header, { "yaw_rate_front" });
+        int cYawRear = findColByKey(header, { "yaw_rate_rear" });
 
         bool hasGear = (cGear >= 0);
         bool hasRPM = (cRPM >= 0);
         bool hasGearChangeTime = (cGearChangeTimeCol >= 0);
         bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
         bool hasGPSSpeed = (cGPSSpeed >= 0);
+        
+        // Check which brake and yaw sensors are available
+        bool hasBrakeFront = (cBrakeFront >= 0);
+        bool hasBrakeRear = (cBrakeRear >= 0);
+        bool hasGyroZ = (cGyroZ >= 0);
+        bool hasYawFront = (cYawFront >= 0);
+        bool hasYawRear = (cYawRear >= 0);
 
         if (!hasWheelSpeeds && !hasGPSSpeed) {
             cerr << "Error: No speed data in " << selectedFile << "\n";
@@ -3777,6 +4116,8 @@ CarData currentCar;
         
         SparseChannel sparseAx, sparseFL, sparseFR, sparseRL, sparseRR;
         SparseChannel sparseGpsSpeed, sparseTps, sparseRpm, sparseGct;
+        SparseChannel sparseBrakeFront, sparseBrakeRear;
+        SparseChannel sparseGyroZ, sparseYawFront, sparseYawRear;
         SparseChannelInt sparseGear;
         
         double t0_ms = 0.0;
@@ -3847,6 +4188,25 @@ CarData currentCar;
             if (hasGearChangeTime && cGearChangeTimeCol >= 0 && cGearChangeTimeCol < (int)row.size() && toDouble(row[cGearChangeTimeCol], tmp)) {
                 sparseGct.addSample(tsec, tmp);
             }
+            
+            // Read brake pressures (bar)
+            if (hasBrakeFront && cBrakeFront >= 0 && cBrakeFront < (int)row.size() && toDouble(row[cBrakeFront], tmp)) {
+                sparseBrakeFront.addSample(tsec, tmp);
+            }
+            if (hasBrakeRear && cBrakeRear >= 0 && cBrakeRear < (int)row.size() && toDouble(row[cBrakeRear], tmp)) {
+                sparseBrakeRear.addSample(tsec, tmp);
+            }
+            
+            // Read yaw/gyro sensors (gyro in deg/s, yaw_rate in rad/s)
+            if (hasGyroZ && cGyroZ >= 0 && cGyroZ < (int)row.size() && toDouble(row[cGyroZ], tmp)) {
+                sparseGyroZ.addSample(tsec, tmp);  // Already in deg/s
+            }
+            if (hasYawFront && cYawFront >= 0 && cYawFront < (int)row.size() && toDouble(row[cYawFront], tmp)) {
+                sparseYawFront.addSample(tsec, tmp);  // In rad/s
+            }
+            if (hasYawRear && cYawRear >= 0 && cYawRear < (int)row.size() && toDouble(row[cYawRear], tmp)) {
+                sparseYawRear.addSample(tsec, tmp);  // In rad/s
+            }
         }
         in.close();
 
@@ -3913,6 +4273,15 @@ CarData currentCar;
         
         fd.gear = interpolateSparseChannelInt(sparseGear, uniformTime, 0);
         fd.rpm = interpolateSparseChannel(sparseRpm, uniformTime, 0.0);
+        
+        // Interpolate brake signals (bar)
+        vector<double> brake_front = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
+        vector<double> brake_rear = interpolateSparseChannel(sparseBrakeRear, uniformTime, 0.0);
+        
+        // Interpolate yaw/gyro signals
+        vector<double> gyro_z_deg = interpolateSparseChannel(sparseGyroZ, uniformTime, 0.0);  // deg/s
+        vector<double> yaw_front_rad = interpolateSparseChannel(sparseYawFront, uniformTime, 0.0);  // rad/s
+        vector<double> yaw_rear_rad = interpolateSparseChannel(sparseYawRear, uniformTime, 0.0);  // rad/s
         
         // gearChangeTime: sparse event data - use 0.0 for samples without a value
         // (value only appears at timestamps when a gear change just completed)
@@ -3983,9 +4352,19 @@ CarData currentCar;
             
             if (v_kph < COAST_MIN_SPEED) continue;
             
-            // Advanced coastdown scoring (optional)
-            double score = computeCoastdownScore(fd.gear[i], ax, fd.rpm[i], fd.hasGear, fd.hasRPM);
-            if (score < COASTDOWN_MIN_SCORE) continue;
+            // Check brake and yaw validity with all available sensors
+            double brakeFrontVal = (i < brake_front.size()) ? brake_front[i] : 0.0;
+            double brakeRearVal = (i < brake_rear.size()) ? brake_rear[i] : 0.0;
+            double gyroZVal = (i < gyro_z_deg.size()) ? gyro_z_deg[i] : 0.0;
+            double yawFrontVal = (i < yaw_front_rad.size()) ? yaw_front_rad[i] : 0.0;
+            double yawRearVal = (i < yaw_rear_rad.size()) ? yaw_rear_rad[i] : 0.0;
+            
+            if (!isValidCoastdownSample(brakeFrontVal, brakeRearVal, gyroZVal, 
+                                        yawFrontVal, yawRearVal,
+                                        hasBrakeFront, hasBrakeRear,
+                                        hasGyroZ, hasYawFront, hasYawRear)) {
+                continue;  // Reject: braking or turning
+            }
             
             // F_coast = m * |a| (force resisting motion)
             double F_coast = m * fabs(ax);
