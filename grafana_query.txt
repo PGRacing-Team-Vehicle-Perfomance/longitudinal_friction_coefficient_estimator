@@ -1,0 +1,4 @@
+from(bucket: "${bucketName}")
+  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
+  |> filter(fn: (r) => r["_measurement"] =~ /${display:regex}/ or r["_measurement"] == "gyroscope_racebox_z" or r["_measurement"] == "gear_change_time" or r["key"] == "gear" or r["_measurement"] == "accelerometer_racebox_x" or r["_measurement"] == "front_left_speed" or r["_measurement"] == "front_right_speed" or r["_measurement"] == "rear_left_speed" or r["_measurement"] == "rear_right_speed" or r["_measurement"] == "tps" or r["_measurement"] == "rpm"  or r["key"] == "front_brake_pressure" or r["key"] == "rear_brake_pressure" or r["_measurement"] == "yaw_rate_front" or r["_measurement"] == "yaw_rate_rear")
+  |> aggregateWindow(every: $__interval, fn: mean)

@@ -10,7 +10,7 @@ from mpl_toolkits.mplot3d import Axes3D
 import numpy as np
 
 DATA_FILE = 'out_3d_slip_speed_fz_loaded_radius.csv'
-CAR_NAME = 'no gear filter'
+CAR_NAME = 'baseline but wider acc range wot'
 
 try:
     df = pd.read_csv(DATA_FILE)

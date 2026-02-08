@@ -40,7 +40,7 @@ namespace fs = std::filesystem;
 #define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
-#define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
+#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
 #define PREDEFINED_ROAD_LOAD_B    0 // 10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
@@ -88,7 +88,7 @@ namespace fs = std::filesystem;
 #define USE_DATA_INTERPOLATION        1          // 1 = interpolate input data to uniform sample rate
 #define AUTO_DETECT_SAMPLE_RATE       1          // 1 = auto-detect sample rate from input data, 0 = use defined below
 #define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
-#define INTERPOLATION_METHOD_LINEAR   0          // 1 = linear, 0 = nearest neighbor
+#define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
 
 // =========================
 // Gear Change Filtering Configuration
@@ -104,26 +104,26 @@ namespace fs = std::filesystem;
 #define GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC  5.0   // Keep samples in buffer for retrospective rejection (seconds)
 
 // Margins around gear change event (in seconds)
-#define WOT_PRE_SHIFT_MARGIN           0.1   // Additional margin BEFORE shift starts for WOT
-#define WOT_POST_SHIFT_MARGIN          0.1    // Additional margin AFTER shift completes for WOT
-#define COAST_PRE_SHIFT_MARGIN         0.1    // Additional margin BEFORE shift starts for coastdown
-#define COAST_POST_SHIFT_MARGIN        1.0    // Additional margin AFTER shift completes for coastdown
+#define WOT_PRE_SHIFT_MARGIN           0.2   // Additional margin BEFORE shift starts for WOT
+#define WOT_POST_SHIFT_MARGIN          0.2    // Additional margin AFTER shift completes for WOT
+#define COAST_PRE_SHIFT_MARGIN         0.2    // Additional margin BEFORE shift starts for coastdown
+#define COAST_POST_SHIFT_MARGIN        0.5    // Additional margin AFTER shift completes for coastdown
 
 // Legacy manual mode settings (used when FILTER_MODE = 1)
 #define WOT_GEAR_CHANGE_REJECT_TIME    0.3    // seconds after gear column changes
 #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear column changes
 
 // WOT acceleration filtering
-#define WOT_MIN_ACCEL_MPS2     6.5    // Minimum acceleration for valid WOT sample (m/s²)
+#define WOT_MIN_ACCEL_MPS2     4.5    // Minimum acceleration for valid WOT sample (m/s²)
 
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width (OLD method)
 #define SLIP_REL_MIN       -0.20
-#define SLIP_REL_MAX       1.50
+#define SLIP_REL_MAX       2.50
 
 #define SLIP_RL_BIN_W      0.01       // slip ratio bin width (NEW loaded radius method)
 #define SLIP_RL_MIN        -0.20
-#define SLIP_RL_MAX        10.00
+#define SLIP_RL_MAX        2.50
 
 #define SPEED_BIN_W       5        // (km/h) speed bin width for optimal slip map
 #define SPEED_MIN_BIN      0.0
@@ -467,6 +467,35 @@ static vector<string> parseCSVLine(const string& line) {
     }
     out.push_back(cur);
     return out;
+}
+
+static string formatCSVField(const string& field) {
+    // Check if field needs quoting (contains comma, quote, or newline)
+    bool needsQuoting = false;
+    for (size_t i = 0; i < field.size(); i++) {
+        char c = field[i];
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+            needsQuoting = true;
+            break;
+        }
+    }
+    
+    if (!needsQuoting) {
+        return field;
+    }
+    
+    // Escape quotes by doubling them and wrap in quotes
+    string escaped = "\"";
+    for (size_t i = 0; i < field.size(); i++) {
+        char c = field[i];
+        if (c == '"') {
+            escaped += "\"\"";  // Double the quote
+        } else {
+            escaped += c;
+        }
+    }
+    escaped += "\"";
+    return escaped;
 }
 
 static bool toDouble(const string& s, double& v) {
@@ -2069,75 +2098,485 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
 }
 
 // =========================
-// Cross-correlation helper for time synchronization
+// Telemetry Viewer Functions
 // =========================
 
-// Compute cross-correlation between two signals
-double computeCrossCorrelation(const vector<double>& signal1, const vector<double>& signal2, int shift) {
-    if (shift < 0 || shift >= (int)signal1.size() || shift >= (int)signal2.size()) {
-        return 0.0;
+struct ChannelGroup {
+    string groupName;
+    vector<string> channelNames;
+    vector<int> columnIndices;
+    string unit;
+    string ylabel;
+};
+
+vector<ChannelGroup> detectChannelGroups(const vector<string>& header) {
+    vector<ChannelGroup> groups;
+    
+    // Group 1: Wheel speeds
+    ChannelGroup speedGroup;
+    speedGroup.groupName = "Wheel Speeds";
+    speedGroup.unit = "km/h";
+    speedGroup.ylabel = "Speed [km/h]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h.find("speed") != string::npos && 
+            (h.find("front") != string::npos || h.find("rear") != string::npos || 
+             h.find("gps") != string::npos || h.find("v_front") != string::npos || 
+             h.find("v_rear") != string::npos)) {
+            speedGroup.channelNames.push_back(h);
+            speedGroup.columnIndices.push_back(i);
+        }
     }
+    if (!speedGroup.channelNames.empty()) groups.push_back(speedGroup);
     
-    size_t n = min(signal1.size() - shift, signal2.size());
-    if (n < 10) return 0.0;  // Not enough overlap
-    
-    // Calculate mean
-    double mean1 = 0.0, mean2 = 0.0;
-    for (size_t i = 0; i < n; i++) {
-        mean1 += signal1[i + shift];
-        mean2 += signal2[i];
+    // Group 2: Acceleration
+    ChannelGroup accelGroup;
+    accelGroup.groupName = "Acceleration";
+    accelGroup.unit = "m/s² or g";
+    accelGroup.ylabel = "Acceleration";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if ((h.find("accelerometer") != string::npos || h.find("accel") != string::npos ||
+             h == "ax" || h.find("ax_") != string::npos) && 
+            h.find("max") == string::npos) {
+            accelGroup.channelNames.push_back(h);
+            accelGroup.columnIndices.push_back(i);
+        }
     }
-    mean1 /= n;
-    mean2 /= n;
+    if (!accelGroup.channelNames.empty()) groups.push_back(accelGroup);
     
-    // Calculate correlation coefficient
-    double numerator = 0.0;
-    double denom1 = 0.0, denom2 = 0.0;
-    
-    for (size_t i = 0; i < n; i++) {
-        double diff1 = signal1[i + shift] - mean1;
-        double diff2 = signal2[i] - mean2;
-        numerator += diff1 * diff2;
-        denom1 += diff1 * diff1;
-        denom2 += diff2 * diff2;
+    // Group 3: Brake pressure
+    ChannelGroup brakeGroup;
+    brakeGroup.groupName = "Brake Pressure";
+    brakeGroup.unit = "bar";
+    brakeGroup.ylabel = "Pressure [bar]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h.find("brake") != string::npos && h.find("pressure") != string::npos) {
+            brakeGroup.channelNames.push_back(h);
+            brakeGroup.columnIndices.push_back(i);
+        }
     }
+    if (!brakeGroup.channelNames.empty()) groups.push_back(brakeGroup);
     
-    if (denom1 < 1e-10 || denom2 < 1e-10) return 0.0;
+    // Group 4: Yaw/Gyro
+    ChannelGroup yawGroup;
+    yawGroup.groupName = "Yaw Rate / Gyroscope";
+    yawGroup.unit = "deg/s or rad/s";
+    yawGroup.ylabel = "Angular Velocity";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h.find("yaw") != string::npos || h.find("gyro") != string::npos) {
+            yawGroup.channelNames.push_back(h);
+            yawGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!yawGroup.channelNames.empty()) groups.push_back(yawGroup);
     
-    return numerator / sqrt(denom1 * denom2);
+    // Group 5: TPS/Throttle
+    ChannelGroup tpsGroup;
+    tpsGroup.groupName = "Throttle Position";
+    tpsGroup.unit = "%";
+    tpsGroup.ylabel = "TPS [%]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h == "tps" || h.find("throttle") != string::npos) {
+            tpsGroup.channelNames.push_back(h);
+            tpsGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!tpsGroup.channelNames.empty()) groups.push_back(tpsGroup);
+    
+    // Group 6: Gear
+    ChannelGroup gearGroup;
+    gearGroup.groupName = "Gear";
+    gearGroup.unit = "";
+    gearGroup.ylabel = "Gear";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h == "gear" || h.find("gear") != string::npos) {
+            gearGroup.channelNames.push_back(h);
+            gearGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!gearGroup.channelNames.empty()) groups.push_back(gearGroup);
+    
+    // Group 7: RPM
+    ChannelGroup rpmGroup;
+    rpmGroup.groupName = "Engine RPM";
+    rpmGroup.unit = "rpm";
+    rpmGroup.ylabel = "RPM";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h == "rpm" || h.find("engine_rpm") != string::npos) {
+            rpmGroup.channelNames.push_back(h);
+            rpmGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!rpmGroup.channelNames.empty()) groups.push_back(rpmGroup);
+    
+    // Group 8: Slip ratios
+    ChannelGroup slipGroup;
+    slipGroup.groupName = "Slip Ratio";
+    slipGroup.unit = "";
+    slipGroup.ylabel = "Slip Ratio [-]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h.find("slip") != string::npos && h.find("optimal") == string::npos) {
+            slipGroup.channelNames.push_back(h);
+            slipGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!slipGroup.channelNames.empty()) groups.push_back(slipGroup);
+    
+    // Group 9: Vertical forces (Fz)
+    ChannelGroup fzGroup;
+    fzGroup.groupName = "Vertical Load";
+    fzGroup.unit = "N";
+    fzGroup.ylabel = "Fz [N]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if ((h.find("Fz") != string::npos || h.find("fz") != string::npos) && 
+            h.find("_N") != string::npos) {
+            fzGroup.channelNames.push_back(h);
+            fzGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!fzGroup.channelNames.empty()) groups.push_back(fzGroup);
+    
+    // Group 10: Longitudinal forces (Fx)
+    ChannelGroup fxGroup;
+    fxGroup.groupName = "Longitudinal Force";
+    fxGroup.unit = "N";
+    fxGroup.ylabel = "Fx [N]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if ((h.find("Fx") != string::npos || h.find("fx") != string::npos || 
+             h.find("F_road") != string::npos) && h.find("_N") != string::npos) {
+            fxGroup.channelNames.push_back(h);
+            fxGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!fxGroup.channelNames.empty()) groups.push_back(fxGroup);
+    
+    // Group 11: Tire effective radius
+    ChannelGroup radiusGroup;
+    radiusGroup.groupName = "Tire Effective Radius";
+    radiusGroup.unit = "m";
+    radiusGroup.ylabel = "R_eff [m]";
+    for (size_t i = 0; i < header.size(); i++) {
+        string h = header[i];
+        if (h.find("R_eff") != string::npos) {
+            radiusGroup.channelNames.push_back(h);
+            radiusGroup.columnIndices.push_back(i);
+        }
+    }
+    if (!radiusGroup.channelNames.empty()) groups.push_back(radiusGroup);
+    
+    return groups;
 }
 
-// Compute numerical derivative (central difference)
-vector<double> computeDerivative(const vector<double>& times, const vector<double>& values) {
-    vector<double> derivative(values.size(), 0.0);
+void generateTelemetryViewerScript(const string& csvFile1, const string& csvFile2 = "") {
+    bool compareMode = !csvFile2.empty();
     
-    if (values.size() < 3) return derivative;
+    cout << "\n=== Telemetry Viewer ===\n";
+    if (compareMode) {
+        cout << "Comparing:\n";
+        cout << "  File 1: " << csvFile1 << "\n";
+        cout << "  File 2: " << csvFile2 << "\n\n";
+    } else {
+        cout << "Viewing: " << csvFile1 << "\n\n";
+    }
     
-    // Forward difference for first point
-    derivative[0] = (values[1] - values[0]) / (times[1] - times[0]);
+    // Read first file header
+    ifstream in1(csvFile1);
+    if (!in1.is_open()) {
+        cerr << "Error: Cannot open file: " << csvFile1 << "\n";
+        return;
+    }
     
-    // Central difference for middle points
-    for (size_t i = 1; i < values.size() - 1; i++) {
-        double dt = times[i + 1] - times[i - 1];
-        if (dt > 1e-10) {
-            derivative[i] = (values[i + 1] - values[i - 1]) / dt;
+    string line;
+    getline(in1, line);
+    vector<string> header1 = parseCSVLine(stripBOM(line));
+    in1.close();
+    
+    // Find time column
+    int timeCol1 = -1;
+    for (size_t i = 0; i < header1.size(); i++) {
+        string h = header1[i];
+        if (h == "Time" || h == "t_s" || h == "time") {
+            timeCol1 = i;
+            break;
         }
     }
     
-    // Backward difference for last point
-    size_t last = values.size() - 1;
-    derivative[last] = (values[last] - values[last - 1]) / (times[last] - times[last - 1]);
+    if (timeCol1 < 0) {
+        cerr << "Error: No time column found in " << csvFile1 << "\n";
+        return;
+    }
     
-    return derivative;
+    // Detect channel groups
+    vector<ChannelGroup> groups = detectChannelGroups(header1);
+    
+    if (groups.empty()) {
+        cout << "No plottable channels detected.\n";
+        return;
+    }
+    
+    cout << "Detected " << groups.size() << " channel groups:\n";
+    for (const auto& g : groups) {
+        cout << "  - " << g.groupName << ": " << g.channelNames.size() << " channels\n";
+    }
+    
+    // Generate Python script
+    string scriptName = "telemetry_viewer.py";
+    ofstream py(scriptName);
+    
+    if (!py.is_open()) {
+        cerr << "Error: Cannot create Python script\n";
+        return;
+    }
+    
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+    
+    py << "# Load data\n";
+    py << "file1 = r'" << csvFile1 << "'\n";
+    py << "df1 = pd.read_csv(file1)\n\n";
+    
+    if (compareMode) {
+        py << "file2 = r'" << csvFile2 << "'\n";
+        py << "df2 = pd.read_csv(file2)\n\n";
+    }
+    
+    py << "# Extract time column and convert from milliseconds if needed\n";
+    py << "time_col1 = df1.columns[" << timeCol1 << "]\n";
+    py << "time1 = df1[time_col1].values\n";
+    py << "# Convert from milliseconds to seconds if values are too large\n";
+    py << "if time1.max() > 10000:  # Likely in milliseconds\n";
+    py << "    time1 = time1 / 1000.0\n";
+    py << "    print(f'Converted time from ms to seconds (range: {time1.min():.1f} - {time1.max():.1f} s)')\n";
+    py << "\n";
+    
+    if (compareMode) {
+        py << "time_col2 = df2.columns[" << timeCol1 << "]\n";
+        py << "time2 = df2[time_col2].values\n";
+        py << "if time2.max() > 10000:\n";
+        py << "    time2 = time2 / 1000.0\n";
+        py << "\n";
+    }
+    
+    // Create subplots
+    int nPlots = groups.size();
+    py << "# Create figure with " << nPlots << " subplots\n";
+    py << "fig, axes = plt.subplots(" << nPlots << ", 1, figsize=(20, " << (nPlots * 4) << "), sharex=True)\n";
+    if (nPlots == 1) {
+        py << "axes = [axes]  # Make it iterable\n";
+    }
+    py << "\n";
+    
+    // Plot each group
+    for (size_t g = 0; g < groups.size(); g++) {
+        const auto& group = groups[g];
+        
+        py << "# Plot: " << group.groupName << "\n";
+        py << "ax = axes[" << g << "]\n";
+        
+        for (size_t ch = 0; ch < group.channelNames.size(); ch++) {
+            string channelName = group.channelNames[ch];
+            int colIdx = group.columnIndices[ch];
+            
+            py << "try:\n";
+            py << "    col1 = df1.columns[" << colIdx << "]\n";
+            py << "    data1 = df1[col1].values\n";
+            py << "    # Filter out NaN and infinite values\n";
+            py << "    mask1 = np.isfinite(data1)\n";
+            py << "    if mask1.sum() > 0:  # Only plot if we have valid data\n";
+            py << "        ax.plot(time1[mask1], data1[mask1], label='" << channelName;
+            if (compareMode) py << " (file1)'";
+            else py << "'";
+            py << ", alpha=0.8, linewidth=1.5)\n";
+            py << "    else:\n";
+            py << "        print('Warning: No valid data for " << channelName << " from file 1')\n";
+            py << "except Exception as e:\n";
+            py << "    print('Warning: Could not plot " << channelName << " from file 1:', str(e))\n";
+            
+            if (compareMode) {
+                py << "try:\n";
+                py << "    col2 = df2.columns[" << colIdx << "]\n";
+                py << "    data2 = df2[col2].values\n";
+                py << "    mask2 = np.isfinite(data2)\n";
+                py << "    if mask2.sum() > 0:\n";
+                py << "        ax.plot(time2[mask2], data2[mask2], label='" << channelName << " (file2)', linestyle='--', alpha=0.8, linewidth=1.5)\n";
+                py << "except Exception as e:\n";
+                py << "    print('Warning: Could not plot " << channelName << " from file 2:', str(e))\n";
+            }
+        }
+        
+        py << "ax.set_ylabel('" << group.ylabel << "', fontweight='bold')\n";
+        py << "ax.set_title('" << group.groupName << "', fontsize=10)\n";
+        py << "ax.grid(True, alpha=0.3)\n";
+        py << "ax.legend(loc='upper right', fontsize=7, ncol=2, framealpha=0.8)\n";
+        py << "# Auto-scale y-axis based on actual data\n";
+        py << "ax.relim()\n";
+        py << "ax.autoscale_view()\n";
+        py << "\n";
+    }
+    
+    py << "# Set common X-axis label\n";
+    py << "axes[-1].set_xlabel('Time [s]', fontweight='bold')\n\n";
+    
+    py << "# Main title\n";
+    if (compareMode) {
+        py << "fig.suptitle('Telemetry Comparison', fontsize=14, fontweight='bold', y=0.995)\n";
+    } else {
+        size_t lastSlash = csvFile1.find_last_of("/\\");
+        string filename = (lastSlash != string::npos) ? csvFile1.substr(lastSlash + 1) : csvFile1;
+        py << "fig.suptitle('Telemetry Viewer - " << filename << "', fontsize=14, fontweight='bold', y=0.995)\n";
+    }
+    py << "\n";
+    
+    py << "plt.tight_layout(rect=[0, 0, 1, 0.99])\n";
+    py << "plt.savefig('telemetry_plot.png', dpi=150, bbox_inches='tight')\n";
+    py << "print('Plot saved as: telemetry_plot.png')\n";
+    py << "plt.show()\n";
+    
+    py.close();
+    
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "  Plot will be saved as: telemetry_plot.png\n\n";
+    
+    // Try to execute
+    cout << "Generating telemetry plot...\n";
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "You can manually run: python " << scriptName << "\n";
+    }
+}
+
+void telemetryViewerMenu() {
+    while (true) {
+        cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+        cout << "║                     Telemetry Viewer                               ║\n";
+        cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+        cout << "║  1. View single input file                                         ║\n";
+        cout << "║  2. View single output file (samples)                              ║\n";
+        cout << "║  3. Compare two input files                                        ║\n";
+        cout << "║  4. Compare two output files                                       ║\n";
+        cout << "║  0. Back to main menu                                              ║\n";
+        cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+        cout << "Choice: ";
+        
+        int choice;
+        cin >> choice;
+        cin.ignore();
+        
+        if (choice == 0) break;
+        
+        if (choice == 1) {
+            // View single input file
+            vector<string> inputFiles = listInputFiles();
+            if (inputFiles.empty()) {
+                cout << "No input files found.\n";
+                continue;
+            }
+            
+            cout << "\nAvailable input files:\n";
+            for (size_t i = 0; i < inputFiles.size(); i++) {
+                cout << (i + 1) << " - " << inputFiles[i] << "\n";
+            }
+            cout << "Choice: ";
+            
+            int fileChoice;
+            cin >> fileChoice;
+            cin.ignore();
+            
+            if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
+                cout << "Invalid choice.\n";
+                continue;
+            }
+            
+            string filePath = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+            generateTelemetryViewerScript(filePath);
+        }
+        else if (choice == 2) {
+            // View output samples file
+            if (!fs::exists(OUT_SAMPLES_FILE)) {
+                cout << "Output samples file not found. Process data first.\n";
+                continue;
+            }
+            
+            generateTelemetryViewerScript(OUT_SAMPLES_FILE);
+        }
+        else if (choice == 3) {
+            // Compare two input files
+            vector<string> inputFiles = listInputFiles();
+            if (inputFiles.size() < 2) {
+                cout << "Need at least 2 input files to compare.\n";
+                continue;
+            }
+            
+            cout << "\nSelect first file:\n";
+            for (size_t i = 0; i < inputFiles.size(); i++) {
+                cout << (i + 1) << " - " << inputFiles[i] << "\n";
+            }
+            cout << "Choice: ";
+            
+            int file1Choice;
+            cin >> file1Choice;
+            cin.ignore();
+            
+            if (file1Choice < 1 || file1Choice > (int)inputFiles.size()) {
+                cout << "Invalid choice.\n";
+                continue;
+            }
+            
+            cout << "\nSelect second file:\n";
+            for (size_t i = 0; i < inputFiles.size(); i++) {
+                if ((int)i + 1 == file1Choice) continue;
+                cout << (i + 1) << " - " << inputFiles[i] << "\n";
+            }
+            cout << "Choice: ";
+            
+            int file2Choice;
+            cin >> file2Choice;
+            cin.ignore();
+            
+            if (file2Choice < 1 || file2Choice > (int)inputFiles.size() || file2Choice == file1Choice) {
+                cout << "Invalid choice.\n";
+                continue;
+            }
+            
+            string file1 = string(INPUT_FILES_DIR) + "/" + inputFiles[file1Choice - 1];
+            string file2 = string(INPUT_FILES_DIR) + "/" + inputFiles[file2Choice - 1];
+            generateTelemetryViewerScript(file1, file2);
+        }
+        else if (choice == 4) {
+            // Compare two output files - not implemented yet
+            cout << "\nThis feature compares the main output file with itself at different times.\n";
+            cout << "For now, you can only view the single output file.\n";
+        }
+        else {
+            cout << "Invalid choice.\n";
+        }
+        
+        cout << "\nPress Enter to continue...";
+        cin.get();
+    }
 }
 
 // =========================
-// Time Synchronization Function
+// Manual Time Synchronization Function
 // =========================
 
 void fixInputFileTimeSynchronization(const string& inputFilePath) {
-    cout << "\n=== Time Synchronization Tool ===\n";
-    cout << "Analyzing: " << inputFilePath << "\n\n";
+    cout << "\n=== Manual Time Synchronization Tool ===\n";
+    cout << "File: " << inputFilePath << "\n\n";
     
     ifstream in(inputFilePath);
     if (!in.is_open()) {
@@ -2153,34 +2592,32 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     
     vector<string> header = parseCSVLine(stripBOM(line));
     
-    // Find columns
+    // Find racebox columns that need to be shifted
     int cTime = findColByKey(header, { "Time" });
     int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
     int cGyroZ = findColByKey(header, { "gyroscope_racebox_z", "gyro_z" });
     int cYawFront = findColByKey(header, { "yaw_rate_front" });
     int cYawRear = findColByKey(header, { "yaw_rate_rear" });
-    int cFL = findColByKey(header, { "front_left_speed" });
-    int cFR = findColByKey(header, { "front_right_speed" });
-    int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed", "speed" });
     
-    if (cTime < 0 || cAx < 0) {
-        cerr << "Error: Missing required columns (Time, accelerometer_racebox_x)\n";
+    if (cTime < 0) {
+        cerr << "Error: Missing Time column\n";
         return;
     }
     
-    bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0);
-    bool hasGPSSpeed = (cGPSSpeed >= 0);
-    
-    if (!hasWheelSpeeds && !hasGPSSpeed) {
-        cerr << "Error: No speed data found (need wheel speeds or GPS speed)\n";
+    if (cAx < 0 && cGyroZ < 0 && cYawFront < 0 && cYawRear < 0) {
+        cerr << "Error: No racebox sensor columns found\n";
         return;
     }
     
-    cout << "Reading data...\n";
+    cout << "Found racebox columns:\n";
+    if (cAx >= 0) cout << "  - Accelerometer X\n";
+    if (cGyroZ >= 0) cout << "  - Gyroscope Z\n";
+    if (cYawFront >= 0) cout << "  - Yaw Rate Front\n";
+    if (cYawRear >= 0) cout << "  - Yaw Rate Rear\n";
     
     // Read all data
-    vector<double> times, ax_racebox, speeds, gyroZ, yawFront, yawRear;
     vector<vector<string>> allRows;
+    vector<double> times;
     
     double t0_ms = 0.0;
     bool haveT0 = false;
@@ -2199,112 +2636,59 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
         if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
         double tsec = (timeVal - t0_ms) / 1000.0;
         times.push_back(tsec);
-        
-        // Read accelerometer (racebox)
-        double ax = 0;
-        if (cAx < (int)row.size() && toDouble(row[cAx], ax)) {
-            if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
-            ax_racebox.push_back(ax);
-        } else {
-            ax_racebox.push_back(0.0);
-        }
-        
-        // Read speed
-        double speed = 0;
-        if (hasWheelSpeeds) {
-            double fl = 0, fr = 0;
-            if (cFL < (int)row.size()) toDouble(row[cFL], fl);
-            if (cFR < (int)row.size()) toDouble(row[cFR], fr);
-            if (SPEED_INPUT_IS_KPH) {
-                speed = 0.5 * (fl + fr);
-            } else {
-                speed = 0.5 * (fl + fr) * MPS_TO_KPH;
-            }
-        } else if (hasGPSSpeed && cGPSSpeed < (int)row.size()) {
-            toDouble(row[cGPSSpeed], speed);
-        }
-        speeds.push_back(speed);
-        
-        // Read other racebox sensors (for later shifting)
-        if (cGyroZ >= 0 && cGyroZ < (int)row.size()) {
-            double val = 0;
-            toDouble(row[cGyroZ], val);
-            gyroZ.push_back(val);
-        }
-        if (cYawFront >= 0 && cYawFront < (int)row.size()) {
-            double val = 0;
-            toDouble(row[cYawFront], val);
-            yawFront.push_back(val);
-        }
-        if (cYawRear >= 0 && cYawRear < (int)row.size()) {
-            double val = 0;
-            toDouble(row[cYawRear], val);
-            yawRear.push_back(val);
-        }
     }
     in.close();
     
-    if (times.size() < 100) {
-        cerr << "Error: Not enough data points (need at least 100)\n";
+    if (times.empty()) {
+        cerr << "Error: No valid time data\n";
         return;
     }
     
-    cout << "Loaded " << times.size() << " samples\n";
+    cout << "\nLoaded " << times.size() << " samples\n";
     
-    // Compute acceleration from speed (derivative)
-    cout << "Computing acceleration from speed...\n";
-    vector<double> ax_from_speed = computeDerivative(times, speeds);
+    // Calculate sample rate
+    double sampleRate = (times.size() > 1) ? (1.0 / (times[1] - times[0])) : 100.0;
+    cout << "Sample rate: " << fixed << setprecision(1) << sampleRate << " Hz\n";
+    cout << "Duration: " << setprecision(2) << times.back() << " seconds\n";
     
-    // Convert from km/h/s to m/s²
-    for (auto& ax : ax_from_speed) {
-        ax *= KPH_TO_MPS;
-    }
+    // Ask user for shift
+    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+    cout << "║  Enter time shift in MILLISECONDS:                                 ║\n";
+    cout << "║  - POSITIVE value: racebox data moves FORWARD in time              ║\n";
+    cout << "║  - NEGATIVE value: racebox data moves BACKWARD in time             ║\n";
+    cout << "║                                                                    ║\n";
+    cout << "║  Example: +100 ms means racebox data at t=0 becomes t=0.1         ║\n";
+    cout << "║  Example: -100 ms means racebox data at t=0.1 becomes t=0         ║\n";
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "\nShift [ms]: ";
     
-    // Find optimal time shift using cross-correlation
-    cout << "Searching for optimal time shift...\n";
+    double shiftMs;
+    cin >> shiftMs;
+    cin.ignore();
     
-    int maxShiftSamples = min(500, (int)times.size() / 4);  // Search up to 500 samples or 25% of data
-    double bestCorrelation = -1.0;
-    int bestShift = 0;
-    
-    for (int shift = 0; shift < maxShiftSamples; shift++) {
-        double corr = computeCrossCorrelation(ax_racebox, ax_from_speed, shift);
-        
-        if (shift % 50 == 0 && shift > 0) {
-            cout << "  Shift " << shift << " samples (" 
-                 << fixed << setprecision(3) << (shift * (times[1] - times[0])) 
-                 << " s): correlation = " << corr << "\n";
-        }
-        
-        if (corr > bestCorrelation) {
-            bestCorrelation = corr;
-            bestShift = shift;
-        }
-    }
-    
-    double bestShiftTime = bestShift * (times[1] - times[0]);
+    double shiftSec = shiftMs / 1000.0;
+    double dt = (times.size() > 1) ? (times[1] - times[0]) : (1.0 / sampleRate);
+    int shiftSamples = (int)round(shiftSec / dt);
     
     cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-    cout << "║  SYNCHRONIZATION RESULTS                                           ║\n";
+    cout << "║  SHIFT CONFIRMATION                                                ║\n";
     cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-    cout << "║  Optimal time shift: " << fixed << setprecision(4) << bestShiftTime << " seconds";
-    cout << string(36 - to_string((int)(bestShiftTime * 1000)).length(), ' ') << "║\n";
-    cout << "║  Sample shift: " << bestShift << " samples";
-    cout << string(45 - to_string(bestShift).length(), ' ') << "║\n";
-    cout << "║  Correlation: " << setprecision(4) << bestCorrelation;
-    cout << string(49, ' ') << "║\n";
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n\n";
+    cout << "║  Shift in milliseconds: " << fixed << setprecision(1) << setw(8) << shiftMs << " ms                             ║\n";
+    cout << "║  Shift in seconds:      " << setprecision(4) << setw(8) << shiftSec << " s                              ║\n";
+    cout << "║  Shift in samples:      " << setw(8) << shiftSamples << "                                   ║\n";
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
     
-    if (bestCorrelation < 0.3) {
-        cout << "WARNING: Low correlation detected. Results may not be reliable.\n";
-        cout << "Continue anyway? (y/n): ";
-        char confirm;
-        cin >> confirm;
-        cin.ignore();
-        if (confirm != 'y' && confirm != 'Y') {
-            cout << "Cancelled.\n";
-            return;
-        }
+    
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    
+    cout << "\nProceed with this shift? (y/n): ";
+    char confirm;
+    cin >> confirm;
+    cin.ignore();
+    
+    if (confirm != 'y' && confirm != 'Y') {
+        cout << "Cancelled.\n";
+        return;
     }
     
     // Generate output filename
@@ -2313,7 +2697,7 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     string baseName = inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1);
     string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_corrected.csv";
     
-    cout << "Writing corrected file: " << outputFilePath << "\n";
+    cout << "\nWriting corrected file: " << outputFilePath << "\n";
     
     // Write corrected CSV
     ofstream out(outputFilePath);
@@ -2322,19 +2706,25 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
         return;
     }
     
-    // Write header
+    // Write header (with proper CSV formatting)
     for (size_t i = 0; i < header.size(); i++) {
-        out << header[i];
+        out << formatCSVField(header[i]);
         if (i < header.size() - 1) out << ",";
     }
     out << "\n";
     
     // Write data with shifted racebox columns
+    cout << "Applying time shift...\n";
+    int linesWritten = 0;
+    int linesShifted = 0;
+    
     for (size_t i = 0; i < allRows.size(); i++) {
         vector<string> row = allRows[i];
         
-        // Determine source index for racebox data (apply shift)
-        int sourceIdx = (int)i + bestShift;
+        // Positive shift: racebox moves FORWARD (+shift samples in array index)
+        // Negative shift: racebox moves BACKWARD (-shift samples in array index)
+        // For writing at position i, we read from position (i - shiftSamples)
+        int sourceIdx = (int)i - shiftSamples;
         bool useShiftedData = (sourceIdx >= 0 && sourceIdx < (int)allRows.size());
         
         for (size_t col = 0; col < row.size(); col++) {
@@ -2346,27 +2736,33 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
             }
             
             if (isRaceboxColumn && useShiftedData) {
-                // Use value from shifted position
-                out << allRows[sourceIdx][col];
+                // Use value from shifted position (with proper CSV formatting)
+                out << formatCSVField(allRows[sourceIdx][col]);
+                if (i % 100 == 0) linesShifted++;
             } else if (isRaceboxColumn && !useShiftedData) {
-                // Outside valid range - write empty/zero
+                // Outside valid range - write empty (no formatting needed)
                 out << "";
             } else {
-                // Non-racebox column - use original value
-                out << row[col];
+                // Non-racebox column - use original value (with proper CSV formatting)
+                out << formatCSVField(row[col]);
             }
             
             if (col < row.size() - 1) out << ",";
         }
         out << "\n";
+        linesWritten++;
     }
     
     out.close();
     
-    cout << "\n✓ Corrected file saved successfully!\n";
-    cout << "  Original: " << inputFilePath << "\n";
-    cout << "  Corrected: " << outputFilePath << "\n";
-    cout << "  Time shift applied: " << bestShiftTime << " seconds\n\n";
+    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
+    cout << "║  ✓ CORRECTED FILE SAVED SUCCESSFULLY                               ║\n";
+    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+    cout << "║  Original:  " << left << setw(55) << inputFilePath.substr(lastSlash + 1) << "║\n";
+    cout << "║  Corrected: " << setw(55) << (baseName + "_corrected.csv") << "║\n";
+    cout << "║  Shift:     " << setw(8) << shiftMs << " ms (" << shiftSamples << " samples)                         ║\n";
+    cout << "║  Lines:     " << setw(55) << to_string(linesWritten) << "║\n";
+    cout << "╚════════════════════════════════════════════════════════════════════╝\n\n";
 }
 
 // =========================
@@ -3705,15 +4101,22 @@ cout << (savedCars.size() + 1) << " - Add new car\n";
 cout << (savedCars.size() + 2) << " - Delete a car\n";
 cout << (savedCars.size() + 3) << " - Compare cars\n";
 cout << (savedCars.size() + 4) << " - Fix input file time synchronization\n";
-cout << (savedCars.size() + 5) << " - Quit\n\n";
+cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
+cout << (savedCars.size() + 6) << " - Quit\n\n";
 
 cout << "Select option: ";
 int choice;
 cin >> choice;
 cin.ignore();
 
-if (choice == savedCars.size() + 5) {
+if (choice == savedCars.size() + 6) {
     cout << "Exiting...\n";
+    return 0;
+}
+
+if (choice == savedCars.size() + 5) {
+    // TELEMETRY VIEWER
+    telemetryViewerMenu();
     return 0;
 }
 
