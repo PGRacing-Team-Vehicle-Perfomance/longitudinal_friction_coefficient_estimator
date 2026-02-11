@@ -5,14 +5,14 @@ import numpy as np
 # Coastdown data points
 speeds = [19.6437, 19.7187, 19.7937, 19.8125, 19.9062, 7.31875, 6.875, 7.25, 5.07188, 8.8875, 7.6875, 5.1875, 5.25, 5.775, 5.625, 5.525, 21.6594, 25.6313]
 
-forces = [16.4752, 30.2045, 30.8909, 24.0263, 16.4752, 142.785, 422.863, 477.78, 447.576, 746.874, 518.968, 691.957, 667.244, 413.252, 393.345, 356.276, 169.557, 659.007]
+forces = [16.9694, 31.1106, 31.8177, 24.7471, 16.9694, 147.068, 435.549, 492.113, 461.003, 769.281, 534.537, 712.716, 687.262, 425.65, 405.145, 366.964, 174.644, 678.777]
 
 # Road load coefficients
-A = 586.639
-B = -21.215
+A = 603.934
+B = -21.79
 C = 0
 num_points = 18
-timestamp = '2026-02-08 19:32:25'
+timestamp = '2026-02-11 14:09:28'
 
 # Aerodynamic parameters
 USE_KNOWN_DRAG = 1
@@ -30,7 +30,7 @@ else:
 v_curve = np.linspace(v_min, v_max, 200)
 
 if USE_KNOWN_DRAG:
-    # Drag force calculation
+    # Drag force calculation (consistent with comparison CSV)
     def calc_drag(v_kph):
         v_mps = v_kph * KPH_TO_MPS
         return 0.5 * AERO_CDA * AIR_DENSITY * v_mps * v_mps

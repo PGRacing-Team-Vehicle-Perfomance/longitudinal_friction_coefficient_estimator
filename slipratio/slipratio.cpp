@@ -30,21 +30,21 @@ namespace fs = std::filesystem;
 
 // Aerodynamics - DOWNFORCE (affects load transfer, not drag!)
 #define USE_KNOWN_DOWNFORCE 1         // 1 = use known downforce formula, 0 = ignore downforce
-#define AERO_CLA           3.73        // Lift coefficient * reference area in m² - DOWNFORCE
+#define AERO_CLA           3.73        // Lift coefficient * reference area in m2 - DOWNFORCE
 #define AERO_DIST_FRONT    0.51
 #define AERO_DIST          (1 - AERO_DIST_FRONT)       // Aerodynamic distribution to rear axle 
-#define AIR_DENSITY        1.225      // kg/m³ (sea level, 15°C)
+#define AIR_DENSITY        1.225      // kg/m3 (sea level, 15°C)
 
 // Aerodynamics - DRAG (affects coastdown resistance)
 #define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
-#define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
+#define AERO_CDA           1.56          // Drag coefficient x Area (m2) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
 #define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
 #define PREDEFINED_ROAD_LOAD_B    0 // 10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
-#define PREDEFINED_ROAD_LOAD_C    0    // Quadratic term [N/(km/h)²] (aero drag if USE_KNOWN_DRAG=0)
+#define PREDEFINED_ROAD_LOAD_C    0    // Quadratic term [N/(km/h)2] (aero drag if USE_KNOWN_DRAG=0)
 
 // Unit conversion
 #define MPS_TO_KPH 3.6
@@ -124,7 +124,7 @@ namespace fs = std::filesystem;
 #define COASTDOWN_GEAR_CHANGE_REJECT_TIME 2.0 // seconds after gear column changes
 
 // WOT acceleration filtering
-#define WOT_MIN_ACCEL_MPS2     4.5    // Minimum acceleration for valid WOT sample (m/s²)
+#define WOT_MIN_ACCEL_MPS2     4.5    // Minimum acceleration for valid WOT sample (m/s2)
 
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width (OLD method)
@@ -150,15 +150,9 @@ namespace fs = std::filesystem;
 #define OUT_OPT_SLIP_RL_VS_SPEED_FILE "out_optimal_slip_loaded_radius_vs_speed_bins.csv"
 #define OUT_OPT_SLIP_RL_CURRENT_FILE  "out_optimal_slip_loaded_radius_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
-#define OUT_3D_PLOT_DATA_FILE      "out_3d_plot_data.csv"
-#define OUT_3D_MU_PLOT_DATA_FILE   "out_3d_mu_plot_data.csv"
-#define OUT_3D_PLOT_DATA_RL_FILE   "out_3d_plot_data_loaded_radius.csv"
-#define OUT_3D_MU_PLOT_DATA_RL_FILE "out_3d_mu_plot_data_loaded_radius.csv"
-#define OUT_3D_SLIP_FX_FZ_RL_FILE  "out_3d_slip_fx_fz_loaded_radius.csv"
-#define OUT_3D_SLIP_MU_FZ_RL_FILE  "out_3d_slip_mu_fz_loaded_radius.csv"
-#define OUT_3D_SLIP_FX_AX_RL_FILE  "out_3d_slip_fx_ax_loaded_radius.csv"
-#define OUT_3D_SLIP_MU_AX_RL_FILE  "out_3d_slip_mu_ax_loaded_radius.csv"
-#define OUT_3D_SLIP_SPEED_FZ_RL_FILE "out_3d_slip_speed_fz_loaded_radius.csv"
+
+// All 3D plots now use unified_plot_data.csv (exported by custom plot system)
+#define UNIFIED_DATA_FILE "unified_plot_data.csv"
 
 // Directories
 #define CAR_DATA_DIR       "car_data"
@@ -720,6 +714,13 @@ static bool fitRoadLoadAB(const vector<double>& v_kph, const vector<double>& F, 
 // Car Database Functions (REFACTORED for raw data)
 // =========================
 
+// Forward declarations for 3D plot functions (to avoid dependency order issues)
+void exportUnifiedPlotData(const CarData& car);
+void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                           int nSpeedBins, int nRelBins, const string& carName,
+                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
+                           const vector<double>& rawFx);
+
 string getCurrentTimestamp() {
     time_t now = time(0);
     char buf[80];
@@ -974,9 +975,9 @@ void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff
         // CRITICAL FIX: Add drag force to ALL coefficients consistently
         if (USE_KNOWN_DRAG) {
             f_drag = calcDragForce(v);
-            f_old += f_drag;      // ✓ Now OLD also includes drag
-            f_new += f_drag;      // ✓ NEW includes drag
-            f_combined += f_drag; // ✓ COMBINED includes drag
+            f_old += f_drag;      // ? Now OLD also includes drag
+            f_new += f_drag;      // ? NEW includes drag
+            f_combined += f_drag; // ? COMBINED includes drag
         }
         
         file << v << "," << f_old << "," << f_new << "," << f_combined << ","
@@ -1306,10 +1307,10 @@ void plotFxVsSlipAtSpeed(const vector<vector<double>>& sumFx, const vector<vecto
     
     if (fxRange < 1.0) fxRange = 1.0; // Prevent division by zero
     
-    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-    cout << "║  Fx vs Slip Ratio at Speed ≈ " << fixed << setprecision(1) << actualSpeed << " km/h" 
-         << string(28 - to_string((int)actualSpeed).length(), ' ') << "║\n";
-    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
+    cout << "\n-====================================================================¬\n";
+    cout << "|  Fx vs Slip Ratio at Speed   " << fixed << setprecision(1) << actualSpeed << " km/h" 
+         << string(28 - to_string((int)actualSpeed).length(), ' ') << "|\n";
+    cout << "|====================================================================|\n";
     
     // ASCII plot (30 rows)
     const int plotHeight = 25;
@@ -1318,7 +1319,7 @@ void plotFxVsSlipAtSpeed(const vector<vector<double>>& sumFx, const vector<vecto
     for (int row = 0; row < plotHeight; row++) {
         double fx = maxFx - (row * fxRange / (plotHeight - 1));
         
-        cout << "║ " << setw(6) << (int)fx << " N │";
+        cout << "| " << setw(6) << (int)fx << " N -";
         
         for (int col = 0; col < plotWidth; col++) {
             bool hasPoint = false;
@@ -1341,32 +1342,32 @@ void plotFxVsSlipAtSpeed(const vector<vector<double>>& sumFx, const vector<vecto
                 }
             }
             
-            cout << (hasPoint ? "●" : " ");
+            cout << (hasPoint ? "*" : " ");
         }
         
-        cout << "│║\n";
+        cout << "-|\n";
     }
     
-    cout << "║        └";
-    for (int i = 0; i < plotWidth; i++) cout << "─";
-    cout << "┘║\n";
+    cout << "|        L";
+    for (int i = 0; i < plotWidth; i++) cout << "|";
+    cout << "-|\n";
     
-    cout << "║          ";
+    cout << "|          ";
     double slipMin = *min_element(slipValues.begin(), slipValues.end());
     double slipMax = *max_element(slipValues.begin(), slipValues.end());
     cout << fixed << setprecision(2) << slipMin << string(plotWidth - 15, ' ') 
-         << slipMax << " (slip ratio)  ║\n";
+         << slipMax << " (slip ratio)  |\n";
     
-    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-    cout << "║  Data points: " << slipValues.size() << string(52 - to_string(slipValues.size()).length(), ' ') << "║\n";
+    cout << "|====================================================================|\n";
+    cout << "|  Data points: " << slipValues.size() << string(52 - to_string(slipValues.size()).length(), ' ') << "|\n";
     
     // Find peak Fx
     auto maxIt = max_element(fxValues.begin(), fxValues.end());
     size_t maxIdx = distance(fxValues.begin(), maxIt);
-    cout << "║  Peak Fx: " << (int)*maxIt << " N at slip ratio " << setprecision(3) 
-         << slipValues[maxIdx] << string(24 - to_string((int)*maxIt).length(), ' ') << "║\n";
+    cout << "|  Peak Fx: " << (int)*maxIt << " N at slip ratio " << setprecision(3) 
+         << slipValues[maxIdx] << string(24 - to_string((int)*maxIt).length(), ' ') << "|\n";
     
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "L====================================================================-\n";
     
     // Write detailed CSV for this speed
     string filename = "plot_fx_vs_slip_" + to_string((int)actualSpeed) + "kph.csv";
@@ -1496,8 +1497,8 @@ void generatePythonPlotScript(const vector<vector<double>>& sumFx, const vector<
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
-    cout << "✓ Plot will be saved as: " << imageName << "\n\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
+    cout << "? Plot will be saved as: " << imageName << "\n\n";
     
     // Try to execute Python script
     cout << "Attempting to generate plot...\n";
@@ -1632,7 +1633,7 @@ void compareCoastdownPlot(const CarData& car1, const CarData& car2) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     
     string pythonCmd = "python " + scriptName;
     int result = system(pythonCmd.c_str());
@@ -1717,7 +1718,7 @@ void generateCoastdownPlot(const CarData& car) {
     pyScript << "    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + drag(v)'\n";
     pyScript << "else:\n";
     pyScript << "    F_curve = A + B * v_curve + C * v_curve**2\n";
-    pyScript << "    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + {C:.6f}*v²'\n\n";
+    pyScript << "    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + {C:.6f}*v2'\n\n";
     
     // Calculate residuals
     pyScript << "# Calculate residuals\n";
@@ -1777,8 +1778,8 @@ void generateCoastdownPlot(const CarData& car) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
-    cout << "✓ Plot will be saved as: plot_coastdown_data.png\n\n";
+    cout << "\n[OK] Python script generated: " << scriptName << "\n";
+    cout << "     Plot will be saved as: plot_coastdown_data.png\n\n";
     
     // Try to execute Python script
     cout << "Generating coastdown plot...\n";
@@ -1865,7 +1866,7 @@ void compareFxVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     cout << "  Car 1 (" << car1.name << "): " << car1.slipRelSamples_slip.size() << " points\n";
     cout << "  Car 2 (" << car2.name << "): " << car2.slipRelSamples_slip.size() << " points\n";
     
@@ -1947,7 +1948,7 @@ void compareFxVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     cout << "  Car 1 (" << car1.name << "): " << car1.slipRLSamples_slip.size() << " points\n";
     cout << "  Car 2 (" << car2.name << "): " << car2.slipRLSamples_slip.size() << " points\n";
     
@@ -1956,7 +1957,7 @@ void compareFxVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
 }
 
 // =========================
-// Compare μ vs Slip - All Speeds (OLD Method)
+// Compare mu vs Slip - All Speeds (OLD Method)
 // =========================
 
 void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
@@ -1966,7 +1967,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
         return;
     }
     
-    // Calculate μ for car 1
+    // Calculate mu for car 1
     vector<double> mu1, slip1_filtered;
     for (size_t i = 0; i < car1.slipRelSamples_slip.size(); i++) {
         if (i >= car1.slipRelSamples_Fz.size()) break;
@@ -1981,7 +1982,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
         slip1_filtered.push_back(slip);
     }
     
-    // Calculate μ for car 2
+    // Calculate mu for car 2
     vector<double> mu2, slip2_filtered;
     for (size_t i = 0; i < car2.slipRelSamples_slip.size(); i++) {
         if (i >= car2.slipRelSamples_Fz.size()) break;
@@ -1997,7 +1998,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
     }
     
     if (mu1.empty() && mu2.empty()) {
-        cout << "No valid μ data for either car\n";
+        cout << "No valid mu data for either car\n";
         return;
     }
     
@@ -2054,8 +2055,8 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
     
     pyScript << "ax.grid(True, alpha=0.3)\n";
     pyScript << "ax.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('μ (Fx/Fz) vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('mu (Fx/Fz) vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
     pyScript << "ax.legend(fontsize=10)\n\n";
     
     pyScript << "plt.tight_layout()\n";
@@ -2065,7 +2066,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
     cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
     
@@ -2074,7 +2075,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
 }
 
 // =========================
-// Compare μ vs Slip - All Speeds (LOADED RADIUS Method)
+// Compare mu vs Slip - All Speeds (LOADED RADIUS Method)
 // =========================
 
 void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
@@ -2084,7 +2085,7 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
         return;
     }
     
-    // Calculate μ for car 1
+    // Calculate mu for car 1
     vector<double> mu1, slip1_filtered;
     for (size_t i = 0; i < car1.slipRLSamples_slip.size(); i++) {
         if (i >= car1.slipRLSamples_Fz.size()) break;
@@ -2099,7 +2100,7 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
         slip1_filtered.push_back(slip);
     }
     
-    // Calculate μ for car 2
+    // Calculate mu for car 2
     vector<double> mu2, slip2_filtered;
     for (size_t i = 0; i < car2.slipRLSamples_slip.size(); i++) {
         if (i >= car2.slipRLSamples_Fz.size()) break;
@@ -2115,7 +2116,7 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
     }
     
     if (mu1.empty() && mu2.empty()) {
-        cout << "No valid μ data for either car\n";
+        cout << "No valid mu data for either car\n";
         return;
     }
     
@@ -2172,8 +2173,8 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
     
     pyScript << "ax.grid(True, alpha=0.3)\n";
     pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('μ (Fx/Fz) vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
+    pyScript << "ax.set_ylabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax.set_title('mu (Fx/Fz) vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
     pyScript << "ax.legend(fontsize=10)\n\n";
     
     pyScript << "plt.tight_layout()\n";
@@ -2183,7 +2184,7 @@ void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
     cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
     
@@ -2226,7 +2227,7 @@ vector<ChannelGroup> detectChannelGroups(const vector<string>& header) {
     // Group 2: Acceleration
     ChannelGroup accelGroup;
     accelGroup.groupName = "Acceleration";
-    accelGroup.unit = "m/s² or g";
+    accelGroup.unit = "m/s2 or g";
     accelGroup.ylabel = "Acceleration";
     for (size_t i = 0; i < header.size(); i++) {
         string h = header[i];
@@ -2539,7 +2540,7 @@ void generateTelemetryViewerScript(const string& csvFile1, const string& csvFile
     
     py.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
     cout << "  Plot will be saved as: telemetry_plot.png\n\n";
     
     // Try to execute
@@ -2555,15 +2556,15 @@ void generateTelemetryViewerScript(const string& csvFile1, const string& csvFile
 
 void telemetryViewerMenu() {
     while (true) {
-        cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-        cout << "║                     Telemetry Viewer                               ║\n";
-        cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-        cout << "║  1. View single input file                                         ║\n";
-        cout << "║  2. View single output file (samples)                              ║\n";
-        cout << "║  3. Compare two input files                                        ║\n";
-        cout << "║  4. Compare two output files                                       ║\n";
-        cout << "║  0. Back to main menu                                              ║\n";
-        cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+        cout << "\n-====================================================================¬\n";
+        cout << "|                     Telemetry Viewer                               |\n";
+        cout << "|====================================================================|\n";
+        cout << "|  1. View single input file                                         |\n";
+        cout << "|  2. View single output file (samples)                              |\n";
+        cout << "|  3. Compare two input files                                        |\n";
+        cout << "|  4. Compare two output files                                       |\n";
+        cout << "|  0. Back to main menu                                              |\n";
+        cout << "L====================================================================-\n";
         cout << "Choice: ";
         
         int choice;
@@ -2746,14 +2747,14 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     cout << "Duration: " << setprecision(2) << times.back() << " seconds\n";
     
     // Ask user for shift
-    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-    cout << "║  Enter time shift in MILLISECONDS:                                 ║\n";
-    cout << "║  - POSITIVE value: racebox data moves FORWARD in time              ║\n";
-    cout << "║  - NEGATIVE value: racebox data moves BACKWARD in time             ║\n";
-    cout << "║                                                                    ║\n";
-    cout << "║  Example: +100 ms means racebox data at t=0 becomes t=0.1         ║\n";
-    cout << "║  Example: -100 ms means racebox data at t=0.1 becomes t=0         ║\n";
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "\n-====================================================================¬\n";
+    cout << "|  Enter time shift in MILLISECONDS:                                 |\n";
+    cout << "|  - POSITIVE value: racebox data moves FORWARD in time              |\n";
+    cout << "|  - NEGATIVE value: racebox data moves BACKWARD in time             |\n";
+    cout << "|                                                                    |\n";
+    cout << "|  Example: +100 ms means racebox data at t=0 becomes t=0.1         |\n";
+    cout << "|  Example: -100 ms means racebox data at t=0.1 becomes t=0         |\n";
+    cout << "L====================================================================-\n";
     cout << "\nShift [ms]: ";
     
     double shiftMs;
@@ -2764,16 +2765,16 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     double dt = (times.size() > 1) ? (times[1] - times[0]) : (1.0 / sampleRate);
     int shiftSamples = (int)round(shiftSec / dt);
     
-    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-    cout << "║  SHIFT CONFIRMATION                                                ║\n";
-    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-    cout << "║  Shift in milliseconds: " << fixed << setprecision(1) << setw(8) << shiftMs << " ms                             ║\n";
-    cout << "║  Shift in seconds:      " << setprecision(4) << setw(8) << shiftSec << " s                              ║\n";
-    cout << "║  Shift in samples:      " << setw(8) << shiftSamples << "                                   ║\n";
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "\n-====================================================================¬\n";
+    cout << "|  SHIFT CONFIRMATION                                                |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  Shift in milliseconds: " << fixed << setprecision(1) << setw(8) << shiftMs << " ms                             |\n";
+    cout << "|  Shift in seconds:      " << setprecision(4) << setw(8) << shiftSec << " s                              |\n";
+    cout << "|  Shift in samples:      " << setw(8) << shiftSamples << "                                   |\n";
+    cout << "L====================================================================-\n";
     
     
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+    cout << "L====================================================================-\n";
     
     cout << "\nProceed with this shift? (y/n): ";
     char confirm;
@@ -2849,14 +2850,14 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     
     out.close();
     
-    cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-    cout << "║  ✓ CORRECTED FILE SAVED SUCCESSFULLY                               ║\n";
-    cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-    cout << "║  Original:  " << left << setw(55) << inputFilePath.substr(lastSlash + 1) << "║\n";
-    cout << "║  Corrected: " << setw(55) << (baseName + "_corrected.csv") << "║\n";
-    cout << "║  Shift:     " << setw(8) << shiftMs << " ms (" << shiftSamples << " samples)                         ║\n";
-    cout << "║  Lines:     " << setw(55) << to_string(linesWritten) << "║\n";
-    cout << "╚════════════════════════════════════════════════════════════════════╝\n\n";
+    cout << "\n-====================================================================¬\n";
+    cout << "|  ? CORRECTED FILE SAVED SUCCESSFULLY                               |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  Original:  " << left << setw(55) << inputFilePath.substr(lastSlash + 1) << "|\n";
+    cout << "|  Corrected: " << setw(55) << (baseName + "_corrected.csv") << "|\n";
+    cout << "|  Shift:     " << setw(8) << shiftMs << " ms (" << shiftSamples << " samples)                         |\n";
+    cout << "|  Lines:     " << setw(55) << to_string(linesWritten) << "|\n";
+    cout << "L====================================================================-\n\n";
 }
 
 // =========================
@@ -2865,17 +2866,17 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
 
 void comparisonMenu(const CarData& car1, const CarData& car2) {
     while (true) {
-        cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-        cout << "║  Car Comparison: " << car1.name << " vs " << car2.name 
-             << string(35 - car1.name.length() - car2.name.length(), ' ') << "║\n";
-        cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-        cout << "║  1. Compare coastdown curves                                      ║\n";
-        cout << "║  2. Compare Fx vs Slip - all speeds (OLD method)                  ║\n";
-        cout << "║  3. Compare Fx vs Slip - all speeds (LOADED RADIUS)               ║\n";
-        cout << "║  4. Compare μ vs Slip - all speeds (OLD method)                   ║\n";
-        cout << "║  5. Compare μ vs Slip - all speeds (LOADED RADIUS)                ║\n";
-        cout << "║  0. Quit                                                          ║\n";
-        cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+        cout << "\n-====================================================================¬\n";
+        cout << "|  Car Comparison: " << car1.name << " vs " << car2.name 
+             << string(35 - car1.name.length() - car2.name.length(), ' ') << "|\n";
+        cout << "|====================================================================|\n";
+        cout << "|  1. Compare coastdown curves                                      |\n";
+        cout << "|  2. Compare Fx vs Slip - all speeds (OLD method)                  |\n";
+        cout << "|  3. Compare Fx vs Slip - all speeds (LOADED RADIUS)               |\n";
+        cout << "|  4. Compare mu vs Slip - all speeds (OLD method)                   |\n";
+        cout << "|  5. Compare mu vs Slip - all speeds (LOADED RADIUS)                |\n";
+        cout << "|  0. Quit                                                          |\n";
+        cout << "L====================================================================-\n";
         cout << "Choice: ";
         
         int choice;
@@ -3035,8 +3036,8 @@ void generatePythonPlotScriptRL(const vector<vector<double>>& sumFxRL, const vec
     
     pyScript.close();
     
-    cout << "\n✓ Python script generated: " << scriptName << "\n";
-    cout << "✓ Plot will be saved as: " << imageName << "\n\n";
+    cout << "\n? Python script generated: " << scriptName << "\n";
+    cout << "? Plot will be saved as: " << imageName << "\n\n";
     
     // Try to execute Python script
     cout << "Attempting to generate plot...\n";
@@ -3050,41 +3051,25 @@ void generatePythonPlotScriptRL(const vector<vector<double>>& sumFxRL, const vec
 }
 
 // =========================
-// Generate 3D Scatter Plot (Fx vs Speed vs Slip)
+// Generate 3D Scatter Plot (Fx vs Speed vs Slip) - Uses Unified Data
 // =========================
 void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
                            int nSpeedBins, int nRelBins, const string& carName,
                            const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
                            const vector<double>& rawFx) {
     
-    // =========================
-    // Export raw data to CSV
-    // =========================
-    string csvFilename = OUT_3D_PLOT_DATA_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    // Ensure unified data exists
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        cout << "Exporting unified data file...\n";
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRelSamples_slip = rawSlips;
+        tempCar.slipRelSamples_Fx = rawFx;
+        tempCar.slipRelSamples_speed = rawSpeeds;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "speed_kph,slip_ratio,Fx_N\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSpeeds.size(); i++) {
-        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) || !isfinite(rawFx[i])) continue;
-        
-        csv << fixed << setprecision(6) 
-            << rawSpeeds[i] << "," << rawSlips[i] << "," << rawFx[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-    
-    // =========================
-    // Generate Python script that reads from CSV
-    // =========================
+    // Generate Python script that reads from unified CSV
     string scriptName = "plot_3d_scatter_fx_speed_slip.py";
     ofstream pyScript(scriptName);
     
@@ -3094,61 +3079,36 @@ void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vec
     }
     
     pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Fx vs Speed vs Slip Ratio\n";
-    pyScript << "Generated by slipratio analysis tool\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
     pyScript << "import pandas as pd\n";
     pyScript << "import matplotlib.pyplot as plt\n";
     pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
     pyScript << "import numpy as np\n\n";
     
-    pyScript << "# Configuration\n";
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    pyScript << "# Load unified data\n";
+    pyScript << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\ n";
+    pyScript << "print(f'Loaded {len(df)} data points')\n\n";
     
-    pyScript << "# Load data from CSV\n";
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    print('Please run the C++ analysis tool first to generate the data.')\n";
-    pyScript << "    exit(1)\n\n";
+    pyScript << "# Filter for OLD method (slip_relative)\n";
+    pyScript << "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])\n";
+    pyScript << "speeds = df['speed_kph'][mask].values\n";
+    pyScript << "slips = df['slip_relative'][mask].values\n";
+    pyScript << "fx = df['Fx_N'][mask].values\n";
+    pyScript << "print(f'{mask.sum()} valid OLD method points')\n\n";
     
-    pyScript << "# Extract columns\n";
-    pyScript << "speeds = df['speed_kph'].values\n";
-    pyScript << "slips = df['slip_ratio'].values\n";
-    pyScript << "fx = df['Fx_N'].values\n\n";
-    
-    pyScript << "# Print data statistics\n";
-    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n\n";
-    
-    pyScript << "# Create 3D scatter plot\n";
     pyScript << "fig = plt.figure(figsize=(14, 10))\n";
     pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
     
-    pyScript << "# Scatter plot with color based on Fx value\n";
     pyScript << "scatter = ax.scatter(speeds, slips, fx, c=fx, cmap='viridis', "
              << "s=2, alpha=1.0, edgecolors='none')\n\n";
     
-    pyScript << "# Labels and title\n";
     pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
     pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
     pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Fx vs Speed vs Slip Ratio - {CAR_NAME} ({len(df)} points)', "
+    pyScript << "ax.set_title(f'3D Scatter: Fx vs Speed vs Slip - " << carName << " ({len(speeds)} points)', "
              << "fontsize=14, fontweight='bold', pad=20)\n\n";
     
-    pyScript << "# Color bar\n";
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
-    
-    pyScript << "# Adjust viewing angle\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n";
     pyScript << "plt.tight_layout()\n";
     pyScript << "plt.savefig('plot_3d_scatter_fx_speed_slip.png', dpi=300, bbox_inches='tight')\n";
     pyScript << "print('Plot saved as: plot_3d_scatter_fx_speed_slip.png')\n";
@@ -3156,60 +3116,32 @@ void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vec
     
     pyScript.close();
     
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    cout << "  Data source: " << csvFilename << "\n";
+    cout << "[OK] Python script generated: " << scriptName << "\n";
+    cout << "     Data source: " << UNIFIED_DATA_FILE << " (unified)\n";
     
-    // Optionally, execute the Python script automatically
-    cout << "Generating 3D plot...\n";
     string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    system(pythonCmd.c_str());
 }
 
 // =========================
-// Generate 3D Scatter Plot (μ vs Speed vs Slip)
+// =========================
+// Generate 3D Scatter Plot (mu vs Speed vs Slip) - Uses Unified Data
 // =========================
 void generate3DMuScatterPlot(const string& carName,
     const vector<double>& rawSpeeds, const vector<double>& rawSlips,
     const vector<double>& rawFx, const vector<double>& rawFz) {
 
-    // =========================
-    // Export μ data to CSV
-    // =========================
-    string csvFilename = OUT_3D_MU_PLOT_DATA_FILE;
-    ofstream csv(csvFilename);
-
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    // Ensure unified data exists
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        cout << "Exporting unified data file...\n";
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRelSamples_slip = rawSlips;
+        tempCar.slipRelSamples_Fx = rawFx;
+        tempCar.slipRelSamples_speed = rawSpeeds;
+        tempCar.slipRelSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
     }
-
-    csv << "speed_kph,slip_ratio,mu,Fx_N,Fz_N\n";
-
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSpeeds.size(); i++) {
-        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) ||
-            !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
-        if (rawFz[i] < 100.0) continue;  // Skip invalid/too low Fz values
-
-        double mu = rawFx[i] / rawFz[i];
-
-        csv << fixed << setprecision(6)
-            << rawSpeeds[i] << "," << rawSlips[i] << ","
-            << mu << "," << rawFx[i] << "," << rawFz[i] << "\n";
-        validPoints++;
-    }
-
-    csv.close();
-    cout << "✓ μ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-
-    // =========================
-    // Generate Python script that reads from CSV
-    // =========================
     string scriptName = "plot_3d_scatter_mu_speed_slip.py";
     ofstream pyScript(scriptName);
 
@@ -3219,81 +3151,114 @@ void generate3DMuScatterPlot(const string& carName,
     }
 
     pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Friction Coefficient (mu) vs Speed vs Slip Ratio\n";
-    pyScript << "Generated by slipratio analysis tool\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "mu = Fx / Fz (longitudinal friction coefficient)\n";
-    pyScript << "\"\"\"\n\n";
-
     pyScript << "import pandas as pd\n";
     pyScript << "import matplotlib.pyplot as plt\n";
     pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
     pyScript << "import numpy as np\n\n";
 
-    pyScript << "# Configuration\n";
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    pyScript << "# Load unified data\n";
+    pyScript << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\n";
+    pyScript << "print(f'Loaded {len(df)} data points')\n\n";
 
-    pyScript << "# Load data from CSV\n";
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    print('Please run the C++ analysis tool first to generate the data.')\n";
-    pyScript << "    exit(1)\n\n";
+    pyScript << "# Filter for OLD method (slip_relative) with valid mu\n";
+    pyScript << "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])\n";
+    pyScript << "speeds = df['speed_kph'][mask].values\n";
+    pyScript << "slips = df['slip_relative'][mask].values\n";
+    pyScript << "mu = df['mu'][mask].values\n";
+    pyScript << "print(f'{mask.sum()} valid OLD method points with mu')\n\n";
 
-    pyScript << "# Extract columns\n";
-    pyScript << "speeds = df['speed_kph'].values\n";
-    pyScript << "slips = df['slip_ratio'].values\n";
-    pyScript << "mu = df['mu'].values\n\n";
-
-    pyScript << "# Print data statistics\n";
-    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n";
-    pyScript << "print(f'Mean μ: {mu.mean():.3f}, Std: {mu.std():.3f}')\n\n";
-
-    pyScript << "# Create 3D scatter plot\n";
     pyScript << "fig = plt.figure(figsize=(14, 10))\n";
     pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
 
-    pyScript << "# Scatter plot with color based on μ value\n";
     pyScript << "scatter = ax.scatter(speeds, slips, mu, c=mu, cmap='plasma', "
         << "s=2, alpha=1.0, edgecolors='none')\n\n";
 
-    pyScript << "# Labels and title\n";
     pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
     pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: μ (Fx/Fz) vs Speed vs Slip Ratio - {CAR_NAME} ({len(df)} points)', "
+    pyScript << "ax.set_zlabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    pyScript << "ax.set_title(f'3D Scatter: mu vs Speed vs Slip - " << carName << " ({len(speeds)} points)', "
         << "fontsize=14, fontweight='bold', pad=20)\n\n";
 
-    pyScript << "# Color bar\n";
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
-
-    pyScript << "# Adjust viewing angle\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-
+    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='mu [-]')\n";
+    pyScript << "ax.view_init(elev=25, azim=45)\n";
     pyScript << "plt.tight_layout()\n";
     pyScript << "plt.savefig('plot_3d_scatter_mu_speed_slip.png', dpi=300, bbox_inches='tight')\n";
     pyScript << "print('Plot saved as: plot_3d_scatter_mu_speed_slip.png')\n";
     pyScript << "plt.show()\n";
 
     pyScript.close();
-
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    cout << "  Script reads data from: " << csvFilename << "\n";
-    cout << "Generating 3D μ plot...\n";
+    
+    cout << "[OK] Python script generated: " << scriptName << "\n";
+    cout << "  Data source: " << UNIFIED_DATA_FILE << " (unified)\n";
 
     string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
+    system(pythonCmd.c_str());
+}
 
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
+// =========================
+// All remaining 3D plots updated to use UNIFIED DATA FILE
+// This eliminates 6 separate CSV files!
+// =========================
+
+// Forward declarations
+void exportUnifiedPlotData(const CarData& car);
+void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                           int nSpeedBins, int nRelBins, const string& carName,
+                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
+                           const vector<double>& rawFx);
+
+// Helper function to ensure unified data and create Python plot script
+static void createUnified3DPlot(const string& scriptName, const string& plotTitle,
+                                const string& filterMask, const string& xCol, const string& yCol,
+                                const string& zCol, const string& colorCol, const string& outputFile,
+                                const string& carName) {
+    
+    ofstream py(scriptName);
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
     }
+    
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "from mpl_toolkits.mplot3d import Axes3D\n";
+    py << "import numpy as np\n\n";
+    
+    py << "# Load unified data\n";
+    py << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\n";
+    py << "print(f'Loaded {len(df)} total data points')\n\n";
+    
+    py << "# Filter mask\n";
+    py << filterMask << "\n";
+    py << "x = df['" << xCol << "'][mask].values\n";
+    py << "y = df['" << yCol << "'][mask].values\n";
+    py << "z = df['" << zCol << "'][mask].values\n";
+    py << "c = df['" << colorCol << "'][mask].values\n";
+    py << "print(f'{mask.sum()} valid points for this plot')\n\n";
+    
+    py << "fig = plt.figure(figsize=(14, 10))\n";
+    py << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    py << "scatter = ax.scatter(x, y, z, c=c, cmap='viridis', s=2, alpha=0.6, edgecolors='none')\n";
+    py << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='" << colorCol << "')\n\n";
+    
+    py << "ax.set_xlabel('" << xCol << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_ylabel('" << yCol << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_zlabel('" << zCol << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_title('" << plotTitle << " - " << carName << "', fontsize=14, fontweight='bold', pad=20)\n";
+    py << "ax.view_init(elev=25, azim=45)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('" << outputFile << "', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: " << outputFile << "')\n";
+    py << "plt.show()\n";
+    
+    py.close();
+    
+    cout << "? Python script generated: " << scriptName << "\n";
+    cout << "  Data source: " << UNIFIED_DATA_FILE << " (unified)\n";
+    
+    system(("python " + scriptName).c_str());
 }
 
 // =========================
@@ -3303,201 +3268,44 @@ void generate3DScatterPlotRL(const string& carName,
                               const vector<double>& rawSpeeds, const vector<double>& rawSlips,
                               const vector<double>& rawFx) {
     
-    string csvFilename = OUT_3D_PLOT_DATA_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_speed = rawSpeeds;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "speed_kph,slip_ratio_loaded_radius,Fx_N\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSpeeds.size(); i++) {
-        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) || !isfinite(rawFx[i])) continue;
-        
-        csv << fixed << setprecision(6) 
-            << rawSpeeds[i] << "," << rawSlips[i] << "," << rawFx[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported (loaded radius): " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_scatter_fx_speed_slip_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Fx vs Speed vs Slip Ratio (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "Slip calculation: (omega_rear * R_l_rear) / (omega_front * R_l_front) - 1\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "speeds = df['speed_kph'].values\n";
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "fx = df['Fx_N'].values\n\n";
-    
-    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(speeds, slips, fx, c=fx, cmap='viridis', "
-             << "s=2, alpha=1.0, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Fx vs Speed vs Slip (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_scatter_fx_speed_slip_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_scatter_fx_speed_slip_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])";
+    createUnified3DPlot("plot_3d_scatter_fx_speed_slip_loaded_radius.py",
+                       "3D Scatter: Fx vs Speed vs Slip (Loaded Radius)",
+                       filterMask, "speed_kph", "slip_loaded_radius", "Fx_N", "Fx_N",
+                       "plot_3d_scatter_fx_speed_slip_loaded_radius.png", carName);
 }
 
 // =========================
-// Generate 3D Scatter Plot - LOADED RADIUS (μ vs Speed vs Slip)
+// Generate 3D Scatter Plot - LOADED RADIUS (mu vs Speed vs Slip)
 // =========================
 void generate3DMuScatterPlotRL(const string& carName,
                                 const vector<double>& rawSpeeds, const vector<double>& rawSlips,
                                 const vector<double>& rawFx, const vector<double>& rawFz) {
     
-    string csvFilename = OUT_3D_MU_PLOT_DATA_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_speed = rawSpeeds;
+        tempCar.slipRLSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "speed_kph,slip_ratio_loaded_radius,mu,Fx_N,Fz_N\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSpeeds.size(); i++) {
-        if (!isfinite(rawSpeeds[i]) || !isfinite(rawSlips[i]) ||
-            !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
-        if (rawFz[i] < 100.0) continue;
-        
-        double mu = rawFx[i] / rawFz[i];
-        
-        csv << fixed << setprecision(6)
-            << rawSpeeds[i] << "," << rawSlips[i] << ","
-            << mu << "," << rawFx[i] << "," << rawFz[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ μ CSV data exported (loaded radius): " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_scatter_mu_speed_slip_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: μ vs Speed vs Slip (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "speeds = df['speed_kph'].values\n";
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "mu = df['mu'].values\n\n";
-    
-    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(speeds, slips, mu, c=mu, cmap='plasma', "
-        << "s=2, alpha=1.0, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: μ vs Speed vs Slip (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-        << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_scatter_mu_speed_slip_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_scatter_mu_speed_slip_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " + scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])";
+    createUnified3DPlot("plot_3d_scatter_mu_speed_slip_loaded_radius.py",
+                       "3D Scatter: mu vs Speed vs Slip (Loaded Radius)",
+                       filterMask, "speed_kph", "slip_loaded_radius", "mu", "mu",
+                       "plot_3d_scatter_mu_speed_slip_loaded_radius.png", carName);
 }
 
 // =========================
@@ -3507,201 +3315,43 @@ void generate3DSlipFxFzRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz) {
     
-    string csvFilename = OUT_3D_SLIP_FX_FZ_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "slip_ratio_loaded_radius,Fx_N,Fz_N\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSlips.size(); i++) {
-        if (i >= rawFz.size()) break;
-        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
-        if (rawFz[i] < 100.0) continue;
-        
-        csv << fixed << setprecision(6) 
-            << rawSlips[i] << "," << rawFx[i] << "," << rawFz[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_slip_fx_fz_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Slip Ratio vs Fx vs Fz (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "fx = df['Fx_N'].values\n";
-    pyScript << "fz = df['Fz_N'].values\n\n";
-    
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n";
-    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(slips, fx, fz, c=fx, cmap='viridis', "
-             << "s=2, alpha=0.6, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Slip vs Fx vs Fz (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_slip_fx_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_slip_fx_fz_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['Fx_N']) & np.isfinite(df['Fz_N'])";
+    createUnified3DPlot("plot_3d_slip_fx_fz_loaded_radius.py",
+                       "3D Scatter: Slip vs Fx vs Fz (Loaded Radius)",
+                       filterMask, "slip_loaded_radius", "Fx_N", "Fz_N", "Fx_N",
+                       "plot_3d_slip_fx_fz_loaded_radius.png", carName);
 }
 
 // =========================
-// Generate 3D Scatter Plot - Slip vs μ vs Fz (LOADED RADIUS)
+// Generate 3D Scatter Plot - Slip vs mu vs Fz (LOADED RADIUS)
 // =========================
 void generate3DSlipMuFzRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz) {
     
-    string csvFilename = OUT_3D_SLIP_MU_FZ_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "slip_ratio_loaded_radius,mu,Fz_N\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSlips.size(); i++) {
-        if (i >= rawFz.size()) break;
-        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i])) continue;
-        if (rawFz[i] < 100.0) continue;
-        
-        double mu = rawFx[i] / rawFz[i];
-        
-        csv << fixed << setprecision(6) 
-            << rawSlips[i] << "," << mu << "," << rawFz[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_slip_mu_fz_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Slip Ratio vs μ vs Fz (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "mu = df['mu'].values\n";
-    pyScript << "fz = df['Fz_N'].values\n\n";
-    
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n";
-    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(slips, mu, fz, c=mu, cmap='plasma', "
-             << "s=2, alpha=0.6, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Slip vs μ vs Fz (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_slip_mu_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_slip_mu_fz_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['Fz_N'])";
+    createUnified3DPlot("plot_3d_slip_mu_fz_loaded_radius.py",
+                       "3D Scatter: Slip vs mu vs Fz (Loaded Radius)",
+                       filterMask, "slip_loaded_radius", "mu", "Fz_N", "mu",
+                       "plot_3d_slip_mu_fz_loaded_radius.png", carName);
 }
 
 // =========================
@@ -3711,200 +3361,44 @@ void generate3DSlipFxAxRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawAx) {
     
-    string csvFilename = OUT_3D_SLIP_FX_AX_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_ax = rawAx;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "slip_ratio_loaded_radius,Fx_N,ax_mps2\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSlips.size(); i++) {
-        if (i >= rawAx.size()) break;
-        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawAx[i])) continue;
-        
-        csv << fixed << setprecision(6) 
-            << rawSlips[i] << "," << rawFx[i] << "," << rawAx[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_slip_fx_ax_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Slip Ratio vs Fx vs Acceleration (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "fx = df['Fx_N'].values\n";
-    pyScript << "ax_vals = df['ax_mps2'].values\n\n";
-    
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n";
-    pyScript << "print(f'ax range: {ax_vals.min():.2f} - {ax_vals.max():.2f} m/s²')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(slips, fx, ax_vals, c=fx, cmap='viridis', "
-             << "s=2, alpha=0.6, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Acceleration ax [m/s²]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Slip vs Fx vs Acceleration (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_slip_fx_ax_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_slip_fx_ax_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['Fx_N']) & np.isfinite(df['ax_mps2'])";
+    createUnified3DPlot("plot_3d_slip_fx_ax_loaded_radius.py",
+                       "3D Scatter: Slip vs Fx vs ax (Loaded Radius)",
+                       filterMask, "slip_loaded_radius", "Fx_N", "ax_mps2", "Fx_N",
+                       "plot_3d_slip_fx_ax_loaded_radius.png", carName);
 }
 
 // =========================
-// Generate 3D Scatter Plot - Slip vs μ vs ax (LOADED RADIUS)
+// Generate 3D Scatter Plot - Slip vs mu vs ax (LOADED RADIUS)
 // =========================
 void generate3DSlipMuAxRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz, const vector<double>& rawAx) {
     
-    string csvFilename = OUT_3D_SLIP_MU_AX_RL_FILE;
-    ofstream csv(csvFilename);
-    
-    if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
-        return;
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_Fz = rawFz;
+        tempCar.slipRLSamples_ax = rawAx;
+        exportUnifiedPlotData(tempCar);
     }
     
-    csv << "slip_ratio_loaded_radius,mu,ax_mps2\n";
-    
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSlips.size(); i++) {
-        if (i >= rawFz.size() || i >= rawAx.size()) break;
-        if (!isfinite(rawSlips[i]) || !isfinite(rawFx[i]) || !isfinite(rawFz[i]) || !isfinite(rawAx[i])) continue;
-        if (rawFz[i] < 100.0) continue;
-        
-        double mu = rawFx[i] / rawFz[i];
-        
-        csv << fixed << setprecision(6) 
-            << rawSlips[i] << "," << mu << "," << rawAx[i] << "\n";
-        validPoints++;
-    }
-    
-    csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
-    
-    string scriptName = "plot_3d_slip_mu_ax_loaded_radius.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Slip Ratio vs μ vs Acceleration (Loaded Radius Method)\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
-    
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
-    
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
-    
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "mu = df['mu'].values\n";
-    pyScript << "ax_vals = df['ax_mps2'].values\n\n";
-    
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'μ range: {mu.min():.3f} - {mu.max():.3f}')\n";
-    pyScript << "print(f'ax range: {ax_vals.min():.2f} - {ax_vals.max():.2f} m/s²')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(slips, mu, ax_vals, c=mu, cmap='plasma', "
-             << "s=2, alpha=0.6, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient μ [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Acceleration ax [m/s²]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Slip vs μ vs Acceleration (Loaded Radius) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='μ [-]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_slip_mu_ax_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_slip_mu_ax_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
-    
-    string pythonCmd = "python " + scriptName;
-    int result = system(pythonCmd.c_str());
-    
-    if (result != 0) {
-        cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
-    }
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['ax_mps2'])";
+    createUnified3DPlot("plot_3d_slip_mu_ax_loaded_radius.py",
+                       "3D Scatter: Slip vs mu vs ax (Loaded Radius)",
+                       filterMask, "slip_loaded_radius", "mu", "ax_mps2", "mu",
+                       "plot_3d_slip_mu_ax_loaded_radius.png", carName);
 }
 
 // =========================
@@ -3914,101 +3408,429 @@ void generate3DSlipSpeedFzRL(const string& carName,
                               const vector<double>& rawSlips, const vector<double>& rawSpeeds,
                               const vector<double>& rawFz, const vector<double>& rawFx) {
     
-    string csvFilename = OUT_3D_SLIP_SPEED_FZ_RL_FILE;
-    ofstream csv(csvFilename);
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRLSamples_slip = rawSlips;
+        tempCar.slipRLSamples_speed = rawSpeeds;
+        tempCar.slipRLSamples_Fx = rawFx;
+        tempCar.slipRLSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
+    }
     
+    string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fz_N']) & np.isfinite(df['Fx_N'])";
+    createUnified3DPlot("plot_3d_slip_speed_fz_loaded_radius.py",
+                       "3D Scatter: Slip vs Speed vs Fz (color: Fx)",
+                       filterMask, "slip_loaded_radius", "speed_kph", "Fz_N", "Fx_N",
+                       "plot_3d_slip_speed_fz_loaded_radius.png", carName);
+}
+
+// =========================
+// UNIFIED DATA EXPORT FOR CUSTOM PLOTS
+// =========================
+
+#define UNIFIED_DATA_FILE "unified_plot_data.csv"
+
+struct DataChannel {
+    string name;
+    string unit;
+    string description;
+    
+    DataChannel(const string& n, const string& u, const string& d) 
+        : name(n), unit(u), description(d) {}
+};
+
+void exportUnifiedPlotData(const CarData& car) {
+    cout << "\nExporting unified plot data...\n";
+    
+    ofstream csv(UNIFIED_DATA_FILE);
     if (!csv.is_open()) {
-        cerr << "Failed to create CSV file: " << csvFilename << "\n";
+        cerr << "Failed to create unified data file\n";
         return;
     }
     
-    csv << "slip_ratio_loaded_radius,speed_kph,Fz_N,Fx_N\n";
+    // Write header with all available channels
+    csv << "speed_kph,slip_relative,slip_loaded_radius,Fx_N,Fz_N,ax_mps2,mu,";
+    csv << "omega_front_rad_s,omega_rear_rad_s,R_eff_front_m,R_eff_rear_m,";
+    csv << "longitudinal_stiffness_N\n";
     
-    size_t validPoints = 0;
-    for (size_t i = 0; i < rawSlips.size(); i++) {
-        if (i >= rawFz.size() || i >= rawSpeeds.size()) break;
-        if (!isfinite(rawSlips[i]) || !isfinite(rawSpeeds[i]) || 
-            !isfinite(rawFz[i]) || !isfinite(rawFx[i])) continue;
-        if (rawFz[i] < 100.0) continue;
+    // Export OLD method data (velocity-based slip)
+    size_t maxSamples = max(car.slipRelSamples_slip.size(), car.slipRLSamples_slip.size());
+    
+    // Count valid samples
+    size_t validCount = 0;
+    
+    // First pass: OLD method samples
+    for (size_t i = 0; i < car.slipRelSamples_slip.size(); i++) {
+        double speed = car.slipRelSamples_speed[i];
+        double slip_rel = car.slipRelSamples_slip[i];
+        double Fx = car.slipRelSamples_Fx[i];
+        double Fz = (i < car.slipRelSamples_Fz.size()) ? car.slipRelSamples_Fz[i] : 0.0;
         
-        csv << fixed << setprecision(6) 
-            << rawSlips[i] << "," << rawSpeeds[i] << "," 
-            << rawFz[i] << "," << rawFx[i] << "\n";
-        validPoints++;
+        if (!isfinite(speed) || !isfinite(slip_rel) || !isfinite(Fx)) continue;
+        
+        double mu = (Fz > 100.0 && isfinite(Fz)) ? (Fx / Fz) : 0.0;
+        
+        // Compute omega from slip (reverse calculation)
+        double omega_front = (speed * KPH_TO_MPS) / R_NOMINAL_M;
+        double omega_rear = omega_front * (1.0 + slip_rel);
+        
+        // Compute effective radii (estimate from Fz if available)
+        double R_eff_front = R_NOMINAL_M;
+        double R_eff_rear = R_NOMINAL_M;
+        if (Fz > 100.0) {
+            R_eff_rear = calcEffectiveRadius(Fz * 0.5);
+        }
+        
+        // Longitudinal stiffness (simple finite difference if we have adjacent points)
+        double long_stiffness = 0.0;
+        if (i > 0 && i < car.slipRelSamples_slip.size() - 1) {
+            double dslip = car.slipRelSamples_slip[i+1] - car.slipRelSamples_slip[i-1];
+            double dFx = car.slipRelSamples_Fx[i+1] - car.slipRelSamples_Fx[i-1];
+            if (fabs(dslip) > 0.001) {
+                long_stiffness = dFx / dslip;
+            }
+        }
+        
+        csv << fixed << setprecision(6);
+        csv << speed << "," << slip_rel << ",NaN," << Fx << "," << Fz << ",NaN,"
+            << mu << "," << omega_front << "," << omega_rear << ","
+            << R_eff_front << "," << R_eff_rear << "," << long_stiffness << "\n";
+        
+        validCount++;
+    }
+    
+    // Second pass: NEW method samples (loaded radius)
+    for (size_t i = 0; i < car.slipRLSamples_slip.size(); i++) {
+        double speed = car.slipRLSamples_speed[i];
+        double slip_rl = car.slipRLSamples_slip[i];
+        double Fx = car.slipRLSamples_Fx[i];
+        double Fz = (i < car.slipRLSamples_Fz.size()) ? car.slipRLSamples_Fz[i] : 0.0;
+        double ax = (i < car.slipRLSamples_ax.size()) ? car.slipRLSamples_ax[i] : 0.0;
+        
+        if (!isfinite(speed) || !isfinite(slip_rl) || !isfinite(Fx)) continue;
+        
+        double mu = (Fz > 100.0 && isfinite(Fz)) ? (Fx / Fz) : 0.0;
+        
+        // Compute omega from speed
+        double omega_front = (speed * KPH_TO_MPS) / R_NOMINAL_M;
+        
+        // Compute effective radii from Fz
+        double R_eff_front = R_NOMINAL_M;
+        double R_eff_rear = R_NOMINAL_M;
+        if (Fz > 100.0) {
+            // Estimate front/rear Fz split
+            double fzF = VEHICLE_MASS_KG * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M);
+            double fzR = VEHICLE_MASS_KG * G_MPS2 * (CG_TO_FRONT_M / WHEELBASE_M);
+            if (isfinite(ax)) {
+                fzF -= VEHICLE_MASS_KG * ax * (CG_HEIGHT_M / WHEELBASE_M);
+                fzR += VEHICLE_MASS_KG * ax * (CG_HEIGHT_M / WHEELBASE_M);
+            }
+            R_eff_front = calcEffectiveRadius(fzF * 0.5);
+            R_eff_rear = calcEffectiveRadius(fzR * 0.5);
+        }
+        
+        // Back-calculate omega_rear from slip_rl
+        double omega_rear = omega_front * (R_eff_front / R_eff_rear) * (1.0 + slip_rl);
+        
+        // Longitudinal stiffness
+        double long_stiffness = 0.0;
+        if (i > 0 && i < car.slipRLSamples_slip.size() - 1) {
+            double dslip = car.slipRLSamples_slip[i+1] - car.slipRLSamples_slip[i-1];
+            double dFx = car.slipRLSamples_Fx[i+1] - car.slipRLSamples_Fx[i-1];
+            if (fabs(dslip) > 0.001) {
+                long_stiffness = dFx / dslip;
+            }
+        }
+        
+        csv << fixed << setprecision(6);
+        csv << speed << ",NaN," << slip_rl << "," << Fx << "," << Fz << "," << ax << ","
+            << mu << "," << omega_front << "," << omega_rear << ","
+            << R_eff_front << "," << R_eff_rear << "," << long_stiffness << ",NaN\n";
+        
+        validCount++;
     }
     
     csv.close();
-    cout << "✓ CSV data exported: " << csvFilename << " (" << validPoints << " points)\n";
     
-    string scriptName = "plot_3d_slip_speed_fz_loaded_radius.py";
-    ofstream pyScript(scriptName);
+    cout << "[OK] Unified data exported: " << UNIFIED_DATA_FILE << " (" << validCount << " points)\n";
+    cout << "     Available channels: speed, slip (relative/loaded), Fx, Fz, ax, mu, omega, R_eff, stiffness\n";
+}
+
+vector<DataChannel> getAvailableDataChannels() {
+    vector<DataChannel> channels;
     
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
+    channels.push_back(DataChannel("speed_kph", "km/h", "Vehicle speed"));
+    channels.push_back(DataChannel("slip_relative", "-", "Slip ratio (velocity method)"));
+    channels.push_back(DataChannel("slip_loaded_radius", "-", "Slip ratio (loaded radius method)"));
+    channels.push_back(DataChannel("Fx_N", "N", "Longitudinal force"));
+    channels.push_back(DataChannel("Fz_N", "N", "Vertical load (rear axle)"));
+    channels.push_back(DataChannel("ax_mps2", "m/s2", "Longitudinal acceleration"));
+    channels.push_back(DataChannel("mu", "-", "Friction coefficient (Fx/Fz)"));
+    channels.push_back(DataChannel("omega_front_rad_s", "rad/s", "Front wheel angular velocity"));
+    channels.push_back(DataChannel("omega_rear_rad_s", "rad/s", "Rear wheel angular velocity"));
+    channels.push_back(DataChannel("R_eff_front_m", "m", "Front effective tire radius"));
+    channels.push_back(DataChannel("R_eff_rear_m", "m", "Rear effective tire radius"));
+    channels.push_back(DataChannel("longitudinal_stiffness_N", "N", "Tire longitudinal stiffness (dFx/dslip)"));
+    
+    return channels;
+}
+
+void generateCustom2DPlot(const string& carName, const string& xChannel, const string& yChannel, 
+                          const string& colorChannel = "") {
+    cout << "\nGenerating custom 2D plot: " << yChannel << " vs " << xChannel;
+    if (!colorChannel.empty()) {
+        cout << " (color: " << colorChannel << ")";
+    }
+    cout << "\n";
+    
+    string scriptName = "plot_custom_2d.py";
+    ofstream py(scriptName);
+    
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
         return;
     }
     
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "\"\"\"\n";
-    pyScript << "3D Scatter Plot: Slip Ratio vs Speed vs Fz (color: Fx) - Loaded Radius Method\n";
-    pyScript << "Data source: " << csvFilename << "\n";
-    pyScript << "\"\"\"\n\n";
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
     
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
+    py << "# Load unified data\n";
+    py << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\n";
+    py << "print(f'Loaded {len(df)} data points')\n\n";
     
-    pyScript << "DATA_FILE = '" << csvFilename << "'\n";
-    pyScript << "CAR_NAME = '" << carName << "'\n\n";
+    py << "# Extract channels\n";
+    py << "x = df['" << xChannel << "'].values\n";
+    py << "y = df['" << yChannel << "'].values\n";
     
-    pyScript << "try:\n";
-    pyScript << "    df = pd.read_csv(DATA_FILE)\n";
-    pyScript << "    print(f'Loaded {len(df)} data points from {DATA_FILE}')\n";
-    pyScript << "except FileNotFoundError:\n";
-    pyScript << "    print(f'Error: Data file {DATA_FILE} not found!')\n";
-    pyScript << "    exit(1)\n\n";
+    if (!colorChannel.empty()) {
+        py << "c = df['" << colorChannel << "'].values\n";
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(c)\n";
+    } else {
+        py << "mask = np.isfinite(x) & np.isfinite(y)\n";
+    }
     
-    pyScript << "slips = df['slip_ratio_loaded_radius'].values\n";
-    pyScript << "speeds = df['speed_kph'].values\n";
-    pyScript << "fz = df['Fz_N'].values\n";
-    pyScript << "fx = df['Fx_N'].values\n\n";
+    py << "x, y = x[mask], y[mask]\n";
+    if (!colorChannel.empty()) {
+        py << "c = c[mask]\n";
+    }
+    py << "print(f'{mask.sum()} valid points')\n\n";
     
-    pyScript << "print(f'Slip range: {slips.min():.4f} - {slips.max():.4f}')\n";
-    pyScript << "print(f'Speed range: {speeds.min():.1f} - {speeds.max():.1f} km/h')\n";
-    pyScript << "print(f'Fz range: {fz.min():.0f} - {fz.max():.0f} N')\n";
-    pyScript << "print(f'Fx range: {fx.min():.0f} - {fx.max():.0f} N')\n\n";
+    py << "# Create plot\n";
+    py << "fig, ax = plt.subplots(figsize=(12, 8))\n";
     
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    if (!colorChannel.empty()) {
+        py << "scatter = ax.scatter(x, y, c=c, cmap='viridis', s=3, alpha=0.6, edgecolors='none')\n";
+        py << "fig.colorbar(scatter, ax=ax, label='" << colorChannel << "')\n";
+    } else {
+        py << "ax.scatter(x, y, c='blue', s=3, alpha=0.6, edgecolors='none')\n";
+    }
     
-    pyScript << "scatter = ax.scatter(slips, speeds, fz, c=fx, cmap='viridis', "
-             << "s=2, alpha=0.6, edgecolors='none')\n\n";
+    py << "ax.set_xlabel('" << xChannel << "', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_ylabel('" << yChannel << "', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_title('Custom 2D Plot: " << yChannel << " vs " << xChannel << " - " << carName << "', ";
+    py << "fontsize=14, fontweight='bold')\n";
+    py << "ax.grid(True, alpha=0.3)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_custom_2d.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_custom_2d.png')\n";
+    py << "plt.show()\n";
     
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Vertical Load Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Slip vs Speed vs Fz (color: Fx) - {CAR_NAME} ({len(df)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
+    py.close();
     
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_slip_speed_fz_loaded_radius.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_slip_speed_fz_loaded_radius.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "✓ Python script generated: " << scriptName << "\n";
+    cout << "? Python script generated: " << scriptName << "\n";
     
     string pythonCmd = "python " + scriptName;
     int result = system(pythonCmd.c_str());
     
     if (result != 0) {
         cout << "\nNote: Could not auto-execute Python script.\n";
-        cout << "You can manually run: python " << scriptName << "\n";
+        cout << "Run manually: python " << scriptName << "\n";
+    }
+}
+
+void generateCustom3DPlot(const string& carName, const string& xChannel, const string& yChannel,
+                          const string& zChannel, const string& colorChannel = "") {
+    cout << "\nGenerating custom 3D plot: " << xChannel << " vs " << yChannel << " vs " << zChannel;
+    if (!colorChannel.empty()) {
+        cout << " (color: " << colorChannel << ")";
+    }
+    cout << "\n";
+    
+    string scriptName = "plot_custom_3d.py";
+    ofstream py(scriptName);
+    
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+    
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "from mpl_toolkits.mplot3d import Axes3D\n";
+    py << "import numpy as np\n\n";
+    
+    py << "# Load unified data\n";
+    py << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\n";
+    py << "print(f'Loaded {len(df)} data points')\n\n";
+    
+    py << "# Extract channels\n";
+    py << "x = df['" << xChannel << "'].values\n";
+    py << "y = df['" << yChannel << "'].values\n";
+    py << "z = df['" << zChannel << "'].values\n";
+    
+    if (!colorChannel.empty()) {
+        py << "c = df['" << colorChannel << "'].values\n";
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & np.isfinite(c)\n";
+    } else {
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)\n";
+        py << "c = z  # Color by z-axis if no color channel specified\n";
+    }
+    
+    py << "x, y, z = x[mask], y[mask], z[mask]\n";
+    py << "c = c[mask]\n";
+    py << "print(f'{mask.sum()} valid points')\n\n";
+    
+    py << "# Create 3D plot\n";
+    py << "fig = plt.figure(figsize=(14, 10))\n";
+    py << "ax = fig.add_subplot(111, projection='3d')\n\n";
+    
+    py << "scatter = ax.scatter(x, y, z, c=c, cmap='viridis', s=2, alpha=0.6, edgecolors='none')\n";
+    py << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='" 
+       << (colorChannel.empty() ? zChannel : colorChannel) << "')\n\n";
+    
+    py << "ax.set_xlabel('" << xChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_ylabel('" << yChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_zlabel('" << zChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_title('Custom 3D Plot - " << carName << "', fontsize=14, fontweight='bold', pad=20)\n";
+    py << "ax.view_init(elev=25, azim=45)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_custom_3d.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_custom_3d.png')\n";
+    py << "plt.show()\n";
+    
+    py.close();
+    
+    cout << "? Python script generated: " << scriptName << "\n";
+    
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+    
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "Run manually: python " << scriptName << "\n";
+    }
+}
+
+void customPlotMenu(const CarData& car) {
+    // First, ensure unified data is exported
+    exportUnifiedPlotData(car);
+    
+    vector<DataChannel> channels = getAvailableDataChannels();
+    
+    cout << "\n-====================================================================¬\n";
+    cout << "|                    Custom Plot Creator                             |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  1. Create 2D plot                                                 |\n";
+    cout << "|  2. Create 3D plot                                                 |\n";
+    cout << "|  0. Back                                                          |\n";
+    cout << "L====================================================================-\n";
+    cout << "Choice: ";
+    
+    int plotType;
+    cin >> plotType;
+    cin.ignore();
+    
+    if (plotType == 0) return;
+    
+    // Display available channels
+    cout << "\n=== Available Data Channels ===\n";
+    for (size_t i = 0; i < channels.size(); i++) {
+        cout << (i + 1) << ". " << channels[i].name 
+             << " [" << channels[i].unit << "] - " << channels[i].description << "\n";
+    }
+    
+    if (plotType == 1) {
+        // 2D plot
+        cout << "\nSelect X-axis channel (1-" << channels.size() << "): ";
+        int xIdx;
+        cin >> xIdx;
+        cin.ignore();
+        
+        if (xIdx < 1 || xIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+        
+        cout << "Select Y-axis channel (1-" << channels.size() << "): ";
+        int yIdx;
+        cin >> yIdx;
+        cin.ignore();
+        
+        if (yIdx < 1 || yIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+        
+        cout << "Select color channel (0 for none, 1-" << channels.size() << "): ";
+        int cIdx;
+        cin >> cIdx;
+        cin.ignore();
+        
+        string colorChan = "";
+        if (cIdx > 0 && cIdx <= (int)channels.size()) {
+            colorChan = channels[cIdx - 1].name;
+        }
+        
+        generateCustom2DPlot(car.name, channels[xIdx - 1].name, channels[yIdx - 1].name, colorChan);
+        
+    } else if (plotType == 2) {
+        // 3D plot
+        cout << "\nSelect X-axis channel (1-" << channels.size() << "): ";
+        int xIdx;
+        cin >> xIdx;
+        cin.ignore();
+        
+        if (xIdx < 1 || xIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+        
+        cout << "Select Y-axis channel (1-" << channels.size() << "): ";
+        int yIdx;
+        cin >> yIdx;
+        cin.ignore();
+        
+        if (yIdx < 1 || yIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+        
+        cout << "Select Z-axis channel (1-" << channels.size() << "): ";
+        int zIdx;
+        cin >> zIdx;
+        cin.ignore();
+        
+        if (zIdx < 1 || zIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+        
+        cout << "Select color channel (0 for Z-axis, 1-" << channels.size() << "): ";
+        int cIdx;
+        cin >> cIdx;
+        cin.ignore();
+        
+        string colorChan = "";
+        if (cIdx > 0 && cIdx <= (int)channels.size()) {
+            colorChan = channels[cIdx - 1].name;
+        }
+        
+        generateCustom3DPlot(car.name, channels[xIdx - 1].name, channels[yIdx - 1].name,
+                            channels[zIdx - 1].name, colorChan);
     }
 }
 
@@ -4020,24 +3842,28 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
                          const vector<vector<double>>& sumFxRL, const vector<vector<int>>& cntFxRL,
                          int nSpeedBins, int nRelBins, int nRLBins, const CarData& car) {
     while (true) {
-        cout << "\n╔════════════════════════════════════════════════════════════╗\n";
-        cout << "║          Interactive Fx vs Slip Plotter                   ║\n";
-        cout << "╠════════════════════════════════════════════════════════════╣\n";
-        cout << "║  Options:                                                  ║\n";
-        cout << "║  1. Plot Fx vs Slip at specific speed (OLD method)       ║\n";
-        cout << "║  2. Plot Fx vs Slip at specific speed (LOADED RADIUS)    ║\n";
-        cout << "║  3. Generate 3D scatter plot (Fx, OLD method)             ║\n";
-        cout << "║  4. Generate 3D scatter plot (μ, OLD method)              ║\n";
-        cout << "║  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          ║\n";
-        cout << "║  6. Generate 3D scatter plot (μ, LOADED RADIUS)           ║\n";
-        cout << "║  7. View coastdown data and fitted curve                  ║\n";
-        cout << "║  8. 3D: Slip vs Fx vs Fz (LOADED RADIUS)                  ║\n";
-        cout << "║  9. 3D: Slip vs μ vs Fz (LOADED RADIUS)                   ║\n";
-        cout << "║  10. 3D: Slip vs Fx vs ax (LOADED RADIUS)                 ║\n";
-        cout << "║  11. 3D: Slip vs μ vs ax (LOADED RADIUS)                  ║\n";
-        cout << "║  12. 3D: Slip vs Speed vs Fz, color: Fx (LOADED RADIUS)   ║\n";
-        cout << "║  0. Exit plotter                                           ║\n";
-        cout << "╚════════════════════════════════════════════════════════════╝\n";
+        cout << "\n-============================================================¬\n";
+        cout << "|          Interactive Fx vs Slip Plotter                   |\n";
+        cout << "|============================================================|\n";
+        cout << "|  PRESET PLOTS:                                             |\n";
+        cout << "|  1. Plot Fx vs Slip at specific speed (OLD method)       |\n";
+        cout << "|  2. Plot Fx vs Slip at specific speed (LOADED RADIUS)    |\n";
+        cout << "|  3. Generate 3D scatter plot (Fx, OLD method)             |\n";
+        cout << "|  4. Generate 3D scatter plot (mu, OLD method)              |\n";
+        cout << "|  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          |\n";
+        cout << "|  6. Generate 3D scatter plot (mu, LOADED RADIUS)           |\n";
+        cout << "|  7. View coastdown data and fitted curve                  |\n";
+        cout << "|  8. 3D: Slip vs Fx vs Fz (LOADED RADIUS)                  |\n";
+        cout << "|  9. 3D: Slip vs mu vs Fz (LOADED RADIUS)                   |\n";
+        cout << "|  10. 3D: Slip vs Fx vs ax (LOADED RADIUS)                 |\n";
+        cout << "|  11. 3D: Slip vs mu vs ax (LOADED RADIUS)                  |\n";
+        cout << "|  12. 3D: Slip vs Speed vs Fz, color: Fx (LOADED RADIUS)   |\n";
+        cout << "|                                                           |\n";
+        cout << "|  CUSTOM PLOTS:                                             |\n";
+        cout << "|  13. ** Create custom 2D/3D plot **                        |\n";
+        cout << "|                                                           |\n";
+        cout << "|  0. Exit plotter                                           |\n";
+        cout << "L============================================================-\n";
         cout << "Choice: ";
         
         int menuChoice;
@@ -4165,6 +3991,10 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
                                         car.slipRLSamples_slip, car.slipRLSamples_speed,
                                         car.slipRLSamples_Fz, car.slipRLSamples_Fx);
             }
+        }
+        else if (menuChoice == 13) {
+            // Custom plot creator
+            customPlotMenu(car);
         }
         else {
             cout << "Invalid choice.\n";
@@ -4375,13 +4205,13 @@ CarData currentCar;
                                   currentCar.slipRLSamples_slip.size() >= 50);
         
         if (hasStoredSlipData) {
-            cout << "╔════════════════════════════════════════════════════════════════════╗\n";
-            cout << "║  Sufficient stored data found! What would you like to do?         ║\n";
-            cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-            cout << "║  1 - Enter interactive plotter (use stored data)                  ║\n";
-            cout << "║  2 - Process new input file(s)                                    ║\n";
-            cout << "║  3 - Exit                                                         ║\n";
-            cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+            cout << "-====================================================================¬\n";
+            cout << "|  Sufficient stored data found! What would you like to do?         |\n";
+            cout << "|====================================================================|\n";
+            cout << "|  1 - Enter interactive plotter (use stored data)                  |\n";
+            cout << "|  2 - Process new input file(s)                                    |\n";
+            cout << "|  3 - Exit                                                         |\n";
+            cout << "L====================================================================-\n";
             cout << "Choice: ";
             
             int actionChoice;
@@ -4924,7 +4754,7 @@ CarData currentCar;
         }
         
         allFileData.push_back(fd);  // Save file data for WOT processing
-    }  // ✅ ZAMKNIJ PĘTLĘ for (size_t fileIdx...)
+    }  // ? ZAMKNIJ PĘTLĘ for (size_t fileIdx...)
     
     // =========================
     // PHASE 2: FIT COASTDOWN (or use predefined values)
@@ -4939,19 +4769,19 @@ CarData currentCar;
         
         if (USE_KNOWN_DRAG) {
             C = 0.0;  // C is calculated from drag formula
-            cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-            cout << "║  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          ║\n";
-            cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-            cout << "║  Rolling resistance: F_roll = " << A << " + " << B << "*v             ║\n";
-            cout << "║  Drag: calculated from CdA = " << AERO_CDA << "                       ║\n";
-            cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+            cout << "\n-====================================================================¬\n";
+            cout << "|  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          |\n";
+            cout << "|====================================================================|\n";
+            cout << "|  Rolling resistance: F_roll = " << A << " + " << B << "*v             |\n";
+            cout << "|  Drag: calculated from CdA = " << AERO_CDA << "                       |\n";
+            cout << "L====================================================================-\n";
         } else {
             C = PREDEFINED_ROAD_LOAD_C;
-            cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-            cout << "║  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          ║\n";
-            cout << "╠════════════════════════════════════════════════════════════════════╣\n";
-            cout << "║  F_road = " << A << " + " << B << "*v + " << C << "*v²            ║\n";
-            cout << "╚══════════════════════════════════════════════════════════════════════════════╝\n";
+            cout << "\n-====================================================================¬\n";
+            cout << "|  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          |\n";
+            cout << "|====================================================================|\n";
+            cout << "|  F_road = " << A << " + " << B << "*v + " << C << "*v2            |\n";
+            cout << "L==============================================================================-\n";
         }
         
         // Still collect coastdown data for potential future use, but don't fit
@@ -5494,7 +5324,7 @@ CarData currentCar;
         }
     }
     
-    cout << "✓ Grid rebuild complete:\n";
+    cout << "[OK] Grid rebuild complete:\n";
     cout << "  OLD method: " << oldMethodSamples << " samples in 2D grid\n";
     cout << "  NEW method: " << newMethodSamples << " samples in 2D grid\n";
     cout << "  Both slip bins and optimal slip maps now use the same complete dataset.\n\n";
@@ -5595,14 +5425,14 @@ CarData currentCar;
                               currentCar.slipRLSamples_slip.size() >= 10);
     
     if (hasSufficientData) {
-        cout << "\n╔════════════════════════════════════════════════════════════════════╗\n";
-        cout << "║  Analysis complete!                                                ║\n";
-        cout << "║  OLD method: " << currentCar.slipRelSamples_slip.size() 
-             << " samples                                       ║\n";
-        cout << "║  NEW method: " << currentCar.slipRLSamples_slip.size() 
-             << " samples                                       ║\n";
-        cout << "║  Would you like to enter the interactive plotter?                 ║\n";
-        cout << "╚════════════════════════════════════════════════════════════════════╝\n";
+        cout << "\n-====================================================================¬\n";
+        cout << "|  Analysis complete!                                                |\n";
+        cout << "|  OLD method: " << currentCar.slipRelSamples_slip.size() 
+             << " samples                                       |\n";
+        cout << "|  NEW method: " << currentCar.slipRLSamples_slip.size() 
+             << " samples                                       |\n";
+        cout << "|  Would you like to enter the interactive plotter?                 |\n";
+        cout << "L====================================================================-\n";
         cout << "Enter interactive plotter? (y/n): ";
         
         char plotChoice;
