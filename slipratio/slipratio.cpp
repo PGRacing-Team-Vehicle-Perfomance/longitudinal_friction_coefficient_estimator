@@ -1793,85 +1793,139 @@ void generateCoastdownPlot(const CarData& car) {
 }
 
 // =========================
+// UNIFIED Comparison Helper (eliminates ~300 lines of duplicate code)
+// =========================
+
+enum ComparisonMethod { OLD_METHOD, NEW_METHOD };
+enum ComparisonType { FX_VS_SLIP, MU_VS_SLIP };
+
+void generateComparisonPlot(const CarData& car1, const CarData& car2, 
+                            ComparisonMethod method, ComparisonType type) {
+    // Select data source based on method
+    const auto& slip1_src = (method == OLD_METHOD) ? car1.slipRelSamples_slip : car1.slipRLSamples_slip;
+    const auto& fx1_src = (method == OLD_METHOD) ? car1.slipRelSamples_Fx : car1.slipRLSamples_Fx;
+    const auto& fz1_src = (method == OLD_METHOD) ? car1.slipRelSamples_Fz : car1.slipRLSamples_Fz;
+    
+    const auto& slip2_src = (method == OLD_METHOD) ? car2.slipRelSamples_slip : car2.slipRLSamples_slip;
+    const auto& fx2_src = (method == OLD_METHOD) ? car2.slipRelSamples_Fx : car2.slipRLSamples_Fx;
+    const auto& fz2_src = (method == OLD_METHOD) ? car2.slipRelSamples_Fz : car2.slipRLSamples_Fz;
+    
+    // Check data availability
+    bool needsFz = (type == MU_VS_SLIP);
+    if (slip1_src.empty() && slip2_src.empty()) {
+        cout << "No data available for either car\n";
+        return;
+    }
+    if (needsFz && ((fz1_src.empty() || slip1_src.empty()) && (fz2_src.empty() || slip2_src.empty()))) {
+        cout << "No Fz data available for either car\n";
+        return;
+    }
+    
+    // Prepare data (Fx or mu)
+    vector<double> data1, slip1_filtered, data2, slip2_filtered;
+    
+    // Car 1
+    for (size_t i = 0; i < slip1_src.size(); i++) {
+        double slip = slip1_src[i];
+        double fx = (i < fx1_src.size()) ? fx1_src[i] : 0.0;
+        double fz = (i < fz1_src.size()) ? fz1_src[i] : 0.0;
+        
+        if (!isfinite(slip) || !isfinite(fx)) continue;
+        if (needsFz && (fz < 100.0 || !isfinite(fz))) continue;
+        
+        slip1_filtered.push_back(slip);
+        data1.push_back((type == MU_VS_SLIP) ? (fx / fz) : fx);
+    }
+    
+    // Car 2
+    for (size_t i = 0; i < slip2_src.size(); i++) {
+        double slip = slip2_src[i];
+        double fx = (i < fx2_src.size()) ? fx2_src[i] : 0.0;
+        double fz = (i < fz2_src.size()) ? fz2_src[i] : 0.0;
+        
+        if (!isfinite(slip) || !isfinite(fx)) continue;
+        if (needsFz && (fz < 100.0 || !isfinite(fz))) continue;
+        
+        slip2_filtered.push_back(slip);
+        data2.push_back((type == MU_VS_SLIP) ? (fx / fz) : fx);
+    }
+    
+    if (data1.empty() && data2.empty()) {
+        cout << "No valid data for either car\n";
+        return;
+    }
+    
+    // Generate file names and labels
+    string methodStr = (method == OLD_METHOD) ? "" : "_rl";
+    string typeStr = (type == MU_VS_SLIP) ? "mu" : "fx";
+    string scriptName = "plot_" + typeStr + "_vs_slip" + methodStr + "_comparison_all_speeds.py";
+    string outputFile = scriptName;
+    outputFile.replace(outputFile.find(".py"), 3, ".png");
+    
+    string methodLabel = (method == OLD_METHOD) ? "" : " (Loaded Radius)";
+    string yLabel = (type == MU_VS_SLIP) ? "Friction Coefficient mu [-]" : "Longitudinal Force Fx [N]";
+    string xLabel = "Slip Ratio" + methodLabel;
+    string plotTitle = ((type == MU_VS_SLIP) ? "mu (Fx/Fz)" : "Fx") + string(" vs Slip") + methodLabel + " Comparison - All Speeds";
+    
+    // Generate Python script
+    ofstream py(scriptName);
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+    
+    py << "#!/usr/bin/env python3\\nimport matplotlib.pyplot as plt\\nimport numpy as np\\n\\n";
+    py << "# " << car1.name << " data" << methodLabel << "\\n";
+    py << "slip1 = [";
+    for (size_t i = 0; i < slip1_filtered.size(); i++) {
+        py << slip1_filtered[i];
+        if (i < slip1_filtered.size() - 1) py << ", ";
+    }
+    py << "]\\n" << typeStr << "1 = [";
+    for (size_t i = 0; i < data1.size(); i++) {
+        py << data1[i];
+        if (i < data1.size() - 1) py << ", ";
+    }
+    py << "]\\n\\n# " << car2.name << " data" << methodLabel << "\\n";
+    py << "slip2 = [";
+    for (size_t i = 0; i < slip2_filtered.size(); i++) {
+        py << slip2_filtered[i];
+        if (i < slip2_filtered.size() - 1) py << ", ";
+    }
+    py << "]\\n" << typeStr << "2 = [";
+    for (size_t i = 0; i < data2.size(); i++) {
+        py << data2[i];
+        if (i < data2.size() - 1) py << ", ";
+    }
+    py << "]\\n\\nfig, ax = plt.subplots(figsize=(14, 10))\\n\\n";
+    py << "if slip1 and " << typeStr << "1:\\n";
+    py << "    ax.scatter(slip1, " << typeStr << "1, c='blue', s=3, alpha=0.5, label='" 
+       << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\\n";
+    py << "if slip2 and " << typeStr << "2:\\n";
+    py << "    ax.scatter(slip2, " << typeStr << "2, c='red', s=3, alpha=0.5, label='" 
+       << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\\n\\n";
+    py << "ax.grid(True, alpha=0.3)\\n";
+    py << "ax.set_xlabel('" << xLabel << "', fontsize=12, fontweight='bold')\\n";
+    py << "ax.set_ylabel('" << yLabel << "', fontsize=12, fontweight='bold')\\n";
+    py << "ax.set_title('" << plotTitle << "', fontsize=14, fontweight='bold')\\n";
+    py << "ax.legend(fontsize=10)\\n\\n";
+    py << "plt.tight_layout()\\nplt.savefig('" << outputFile << "', dpi=300, bbox_inches='tight')\\n";
+    py << "print('Plot saved as: " << outputFile << "')\\nplt.show()\\n";
+    py.close();
+    
+    cout << "\\n? Python script generated: " << scriptName << "\\n";
+    cout << "  Car 1 (" << car1.name << "): " << data1.size() << " points\\n";
+    cout << "  Car 2 (" << car2.name << "): " << data2.size() << " points\\n";
+    
+    system(("python " + scriptName).c_str());
+}
+
+// =========================
 // Compare Fx vs Slip - All Speeds (OLD Method)
 // =========================
 
 void compareFxVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
-    if (car1.slipRelSamples_slip.empty() && car2.slipRelSamples_slip.empty()) {
-        cout << "No data available for either car\n";
-        return;
-    }
-    
-    // Generate Python script
-    string scriptName = "plot_fx_vs_slip_comparison_all_speeds.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "import numpy as np\n\n";
-    
-    // Export car 1 data
-    pyScript << "# " << car1.name << " data\n";
-    pyScript << "slip1 = [";
-    for (size_t i = 0; i < car1.slipRelSamples_slip.size(); i++) {
-        pyScript << car1.slipRelSamples_slip[i];
-        if (i < car1.slipRelSamples_slip.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nfx1 = [";
-    for (size_t i = 0; i < car1.slipRelSamples_Fx.size(); i++) {
-        pyScript << car1.slipRelSamples_Fx[i];
-        if (i < car1.slipRelSamples_Fx.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    // Export car 2 data
-    pyScript << "# " << car2.name << " data\n";
-    pyScript << "slip2 = [";
-    for (size_t i = 0; i < car2.slipRelSamples_slip.size(); i++) {
-        pyScript << car2.slipRelSamples_slip[i];
-        if (i < car2.slipRelSamples_slip.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nfx2 = [";
-    for (size_t i = 0; i < car2.slipRelSamples_Fx.size(); i++) {
-        pyScript << car2.slipRelSamples_Fx[i];
-        if (i < car2.slipRelSamples_Fx.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
-    
-    pyScript << "# Scatter plot with alpha for overlapping points\n";
-    pyScript << "if slip1 and fx1:\n";
-    pyScript << "    ax.scatter(slip1, fx1, c='blue', s=3, alpha=0.5, label='" 
-             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
-    pyScript << "if slip2 and fx2:\n";
-    pyScript << "    ax.scatter(slip2, fx2, c='red', s=3, alpha=0.5, label='" 
-             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
-    
-    pyScript << "ax.grid(True, alpha=0.3)\n";
-    pyScript << "ax.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('Fx vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
-    pyScript << "ax.legend(fontsize=10)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_fx_vs_slip_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_fx_vs_slip_comparison_all_speeds.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "\n? Python script generated: " << scriptName << "\n";
-    cout << "  Car 1 (" << car1.name << "): " << car1.slipRelSamples_slip.size() << " points\n";
-    cout << "  Car 2 (" << car2.name << "): " << car2.slipRelSamples_slip.size() << " points\n";
-    
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
+    generateComparisonPlot(car1, car2, OLD_METHOD, FX_VS_SLIP);
 }
 
 // =========================
@@ -1879,81 +1933,7 @@ void compareFxVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
 // =========================
 
 void compareFxVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
-    if (car1.slipRLSamples_slip.empty() && car2.slipRLSamples_slip.empty()) {
-        cout << "No data available for either car\n";
-        return;
-    }
-    
-    // Generate Python script
-    string scriptName = "plot_fx_vs_slip_rl_comparison_all_speeds.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "import numpy as np\n\n";
-    
-    // Export car 1 data
-    pyScript << "# " << car1.name << " data (Loaded Radius Method)\n";
-    pyScript << "slip1 = [";
-    for (size_t i = 0; i < car1.slipRLSamples_slip.size(); i++) {
-        pyScript << car1.slipRLSamples_slip[i];
-        if (i < car1.slipRLSamples_slip.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nfx1 = [";
-    for (size_t i = 0; i < car1.slipRLSamples_Fx.size(); i++) {
-        pyScript << car1.slipRLSamples_Fx[i];
-        if (i < car1.slipRLSamples_Fx.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    // Export car 2 data
-    pyScript << "# " << car2.name << " data (Loaded Radius Method)\n";
-    pyScript << "slip2 = [";
-    for (size_t i = 0; i < car2.slipRLSamples_slip.size(); i++) {
-        pyScript << car2.slipRLSamples_slip[i];
-        if (i < car2.slipRLSamples_slip.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nfx2 = [";
-    for (size_t i = 0; i < car2.slipRLSamples_Fx.size(); i++) {
-        pyScript << car2.slipRLSamples_Fx[i];
-        if (i < car2.slipRLSamples_Fx.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
-    
-    pyScript << "# Scatter plot with alpha for overlapping points\n";
-    pyScript << "if slip1 and fx1:\n";
-    pyScript << "    ax.scatter(slip1, fx1, c='blue', s=3, alpha=0.5, label='" 
-             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
-    pyScript << "if slip2 and fx2:\n";
-    pyScript << "    ax.scatter(slip2, fx2, c='red', s=3, alpha=0.5, label='" 
-             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
-    
-    pyScript << "ax.grid(True, alpha=0.3)\n";
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('Fx vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
-    pyScript << "ax.legend(fontsize=10)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_fx_vs_slip_rl_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_fx_vs_slip_rl_comparison_all_speeds.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "\n? Python script generated: " << scriptName << "\n";
-    cout << "  Car 1 (" << car1.name << "): " << car1.slipRLSamples_slip.size() << " points\n";
-    cout << "  Car 2 (" << car2.name << "): " << car2.slipRLSamples_slip.size() << " points\n";
-    
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
+    generateComparisonPlot(car1, car2, NEW_METHOD, FX_VS_SLIP);
 }
 
 // =========================
@@ -1961,117 +1941,7 @@ void compareFxVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
 // =========================
 
 void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
-    if ((car1.slipRelSamples_slip.empty() || car1.slipRelSamples_Fz.empty()) && 
-        (car2.slipRelSamples_slip.empty() || car2.slipRelSamples_Fz.empty())) {
-        cout << "No data available for either car\n";
-        return;
-    }
-    
-    // Calculate mu for car 1
-    vector<double> mu1, slip1_filtered;
-    for (size_t i = 0; i < car1.slipRelSamples_slip.size(); i++) {
-        if (i >= car1.slipRelSamples_Fz.size()) break;
-        double fz = car1.slipRelSamples_Fz[i];
-        if (fz < 100.0 || !isfinite(fz)) continue;
-        
-        double fx = car1.slipRelSamples_Fx[i];
-        double slip = car1.slipRelSamples_slip[i];
-        if (!isfinite(fx) || !isfinite(slip)) continue;
-        
-        mu1.push_back(fx / fz);
-        slip1_filtered.push_back(slip);
-    }
-    
-    // Calculate mu for car 2
-    vector<double> mu2, slip2_filtered;
-    for (size_t i = 0; i < car2.slipRelSamples_slip.size(); i++) {
-        if (i >= car2.slipRelSamples_Fz.size()) break;
-        double fz = car2.slipRelSamples_Fz[i];
-        if (fz < 100.0 || !isfinite(fz)) continue;
-        
-        double fx = car2.slipRelSamples_Fx[i];
-        double slip = car2.slipRelSamples_slip[i];
-        if (!isfinite(fx) || !isfinite(slip)) continue;
-        
-        mu2.push_back(fx / fz);
-        slip2_filtered.push_back(slip);
-    }
-    
-    if (mu1.empty() && mu2.empty()) {
-        cout << "No valid mu data for either car\n";
-        return;
-    }
-    
-    // Generate Python script
-    string scriptName = "plot_mu_vs_slip_comparison_all_speeds.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "import numpy as np\n\n";
-    
-    // Export car 1 data
-    pyScript << "# " << car1.name << " data\n";
-    pyScript << "slip1 = [";
-    for (size_t i = 0; i < slip1_filtered.size(); i++) {
-        pyScript << slip1_filtered[i];
-        if (i < slip1_filtered.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nmu1 = [";
-    for (size_t i = 0; i < mu1.size(); i++) {
-        pyScript << mu1[i];
-        if (i < mu1.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    // Export car 2 data
-    pyScript << "# " << car2.name << " data\n";
-    pyScript << "slip2 = [";
-    for (size_t i = 0; i < slip2_filtered.size(); i++) {
-        pyScript << slip2_filtered[i];
-        if (i < slip2_filtered.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nmu2 = [";
-    for (size_t i = 0; i < mu2.size(); i++) {
-        pyScript << mu2[i];
-        if (i < mu2.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
-    
-    pyScript << "# Scatter plot with alpha for overlapping points\n";
-    pyScript << "if slip1 and mu1:\n";
-    pyScript << "    ax.scatter(slip1, mu1, c='blue', s=3, alpha=0.5, label='" 
-             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
-    pyScript << "if slip2 and mu2:\n";
-    pyScript << "    ax.scatter(slip2, mu2, c='red', s=3, alpha=0.5, label='" 
-             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
-    
-    pyScript << "ax.grid(True, alpha=0.3)\n";
-    pyScript << "ax.set_xlabel('Slip Ratio', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('mu (Fx/Fz) vs Slip Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
-    pyScript << "ax.legend(fontsize=10)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_mu_vs_slip_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_mu_vs_slip_comparison_all_speeds.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "\n? Python script generated: " << scriptName << "\n";
-    cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
-    cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
-    
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
+    generateComparisonPlot(car1, car2, OLD_METHOD, MU_VS_SLIP);
 }
 
 // =========================
@@ -2079,117 +1949,7 @@ void compareMuVsSlipAllSpeeds(const CarData& car1, const CarData& car2) {
 // =========================
 
 void compareMuVsSlipAllSpeedsRL(const CarData& car1, const CarData& car2) {
-    if ((car1.slipRLSamples_slip.empty() || car1.slipRLSamples_Fz.empty()) && 
-        (car2.slipRLSamples_slip.empty() || car2.slipRLSamples_Fz.empty())) {
-        cout << "No data available for either car\n";
-        return;
-    }
-    
-    // Calculate mu for car 1
-    vector<double> mu1, slip1_filtered;
-    for (size_t i = 0; i < car1.slipRLSamples_slip.size(); i++) {
-        if (i >= car1.slipRLSamples_Fz.size()) break;
-        double fz = car1.slipRLSamples_Fz[i];
-        if (fz < 100.0 || !isfinite(fz)) continue;
-        
-        double fx = car1.slipRLSamples_Fx[i];
-        double slip = car1.slipRLSamples_slip[i];
-        if (!isfinite(fx) || !isfinite(slip)) continue;
-        
-        mu1.push_back(fx / fz);
-        slip1_filtered.push_back(slip);
-    }
-    
-    // Calculate mu for car 2
-    vector<double> mu2, slip2_filtered;
-    for (size_t i = 0; i < car2.slipRLSamples_slip.size(); i++) {
-        if (i >= car2.slipRLSamples_Fz.size()) break;
-        double fz = car2.slipRLSamples_Fz[i];
-        if (fz < 100.0 || !isfinite(fz)) continue;
-        
-        double fx = car2.slipRLSamples_Fx[i];
-        double slip = car2.slipRLSamples_slip[i];
-        if (!isfinite(fx) || !isfinite(slip)) continue;
-        
-        mu2.push_back(fx / fz);
-        slip2_filtered.push_back(slip);
-    }
-    
-    if (mu1.empty() && mu2.empty()) {
-        cout << "No valid mu data for either car\n";
-        return;
-    }
-    
-    // Generate Python script
-    string scriptName = "plot_mu_vs_slip_rl_comparison_all_speeds.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "import numpy as np\n\n";
-    
-    // Export car 1 data
-    pyScript << "# " << car1.name << " data (Loaded Radius Method)\n";
-    pyScript << "slip1 = [";
-    for (size_t i = 0; i < slip1_filtered.size(); i++) {
-        pyScript << slip1_filtered[i];
-        if (i < slip1_filtered.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nmu1 = [";
-    for (size_t i = 0; i < mu1.size(); i++) {
-        pyScript << mu1[i];
-        if (i < mu1.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    // Export car 2 data
-    pyScript << "# " << car2.name << " data (Loaded Radius Method)\n";
-    pyScript << "slip2 = [";
-    for (size_t i = 0; i < slip2_filtered.size(); i++) {
-        pyScript << slip2_filtered[i];
-        if (i < slip2_filtered.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\nmu2 = [";
-    for (size_t i = 0; i < mu2.size(); i++) {
-        pyScript << mu2[i];
-        if (i < mu2.size() - 1) pyScript << ", ";
-    }
-    pyScript << "]\n\n";
-    
-    pyScript << "fig, ax = plt.subplots(figsize=(14, 10))\n\n";
-    
-    pyScript << "# Scatter plot with alpha for overlapping points\n";
-    pyScript << "if slip1 and mu1:\n";
-    pyScript << "    ax.scatter(slip1, mu1, c='blue', s=3, alpha=0.5, label='" 
-             << car1.name << " (' + str(len(slip1)) + ' points)', edgecolors='none')\n";
-    pyScript << "if slip2 and mu2:\n";
-    pyScript << "    ax.scatter(slip2, mu2, c='red', s=3, alpha=0.5, label='" 
-             << car2.name << " (' + str(len(slip2)) + ' points)', edgecolors='none')\n\n";
-    
-    pyScript << "ax.grid(True, alpha=0.3)\n";
-    pyScript << "ax.set_xlabel('Slip Ratio (Loaded Radius)', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_ylabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax.set_title('mu (Fx/Fz) vs Slip (Loaded Radius) Comparison - All Speeds', fontsize=14, fontweight='bold')\n";
-    pyScript << "ax.legend(fontsize=10)\n\n";
-    
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_mu_vs_slip_rl_comparison_all_speeds.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_mu_vs_slip_rl_comparison_all_speeds.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "\n? Python script generated: " << scriptName << "\n";
-    cout << "  Car 1 (" << car1.name << "): " << mu1.size() << " points\n";
-    cout << "  Car 2 (" << car2.name << "): " << mu2.size() << " points\n";
-    
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
+    generateComparisonPlot(car1, car2, NEW_METHOD, MU_VS_SLIP);
 }
 
 // =========================
@@ -3051,163 +2811,9 @@ void generatePythonPlotScriptRL(const vector<vector<double>>& sumFxRL, const vec
 }
 
 // =========================
-// Generate 3D Scatter Plot (Fx vs Speed vs Slip) - Uses Unified Data
-// =========================
-void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
-                           int nSpeedBins, int nRelBins, const string& carName,
-                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
-                           const vector<double>& rawFx) {
-    
-    // Ensure unified data exists
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        cout << "Exporting unified data file...\n";
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRelSamples_slip = rawSlips;
-        tempCar.slipRelSamples_Fx = rawFx;
-        tempCar.slipRelSamples_speed = rawSpeeds;
-        exportUnifiedPlotData(tempCar);
-    }
-    
-    // Generate Python script that reads from unified CSV
-    string scriptName = "plot_3d_scatter_fx_speed_slip.py";
-    ofstream pyScript(scriptName);
-    
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-    
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-    
-    pyScript << "# Load unified data\n";
-    pyScript << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\ n";
-    pyScript << "print(f'Loaded {len(df)} data points')\n\n";
-    
-    pyScript << "# Filter for OLD method (slip_relative)\n";
-    pyScript << "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])\n";
-    pyScript << "speeds = df['speed_kph'][mask].values\n";
-    pyScript << "slips = df['slip_relative'][mask].values\n";
-    pyScript << "fx = df['Fx_N'][mask].values\n";
-    pyScript << "print(f'{mask.sum()} valid OLD method points')\n\n";
-    
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-    
-    pyScript << "scatter = ax.scatter(speeds, slips, fx, c=fx, cmap='viridis', "
-             << "s=2, alpha=1.0, edgecolors='none')\n\n";
-    
-    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Longitudinal Force Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: Fx vs Speed vs Slip - " << carName << " ({len(speeds)} points)', "
-             << "fontsize=14, fontweight='bold', pad=20)\n\n";
-    
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fx [N]')\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n";
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_scatter_fx_speed_slip.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_scatter_fx_speed_slip.png')\n";
-    pyScript << "plt.show()\n";
-    
-    pyScript.close();
-    
-    cout << "[OK] Python script generated: " << scriptName << "\n";
-    cout << "     Data source: " << UNIFIED_DATA_FILE << " (unified)\n";
-    
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
-}
-
-// =========================
-// =========================
-// Generate 3D Scatter Plot (mu vs Speed vs Slip) - Uses Unified Data
-// =========================
-void generate3DMuScatterPlot(const string& carName,
-    const vector<double>& rawSpeeds, const vector<double>& rawSlips,
-    const vector<double>& rawFx, const vector<double>& rawFz) {
-
-    // Ensure unified data exists
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        cout << "Exporting unified data file...\n";
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRelSamples_slip = rawSlips;
-        tempCar.slipRelSamples_Fx = rawFx;
-        tempCar.slipRelSamples_speed = rawSpeeds;
-        tempCar.slipRelSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
-    string scriptName = "plot_3d_scatter_mu_speed_slip.py";
-    ofstream pyScript(scriptName);
-
-    if (!pyScript.is_open()) {
-        cerr << "Failed to create Python script.\n";
-        return;
-    }
-
-    pyScript << "#!/usr/bin/env python3\n";
-    pyScript << "import pandas as pd\n";
-    pyScript << "import matplotlib.pyplot as plt\n";
-    pyScript << "from mpl_toolkits.mplot3d import Axes3D\n";
-    pyScript << "import numpy as np\n\n";
-
-    pyScript << "# Load unified data\n";
-    pyScript << "df = pd.read_csv('" << UNIFIED_DATA_FILE << "')\n";
-    pyScript << "print(f'Loaded {len(df)} data points')\n\n";
-
-    pyScript << "# Filter for OLD method (slip_relative) with valid mu\n";
-    pyScript << "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])\n";
-    pyScript << "speeds = df['speed_kph'][mask].values\n";
-    pyScript << "slips = df['slip_relative'][mask].values\n";
-    pyScript << "mu = df['mu'][mask].values\n";
-    pyScript << "print(f'{mask.sum()} valid OLD method points with mu')\n\n";
-
-    pyScript << "fig = plt.figure(figsize=(14, 10))\n";
-    pyScript << "ax = fig.add_subplot(111, projection='3d')\n\n";
-
-    pyScript << "scatter = ax.scatter(speeds, slips, mu, c=mu, cmap='plasma', "
-        << "s=2, alpha=1.0, edgecolors='none')\n\n";
-
-    pyScript << "ax.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_ylabel('Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_zlabel('Friction Coefficient mu [-]', fontsize=12, fontweight='bold', labelpad=10)\n";
-    pyScript << "ax.set_title(f'3D Scatter: mu vs Speed vs Slip - " << carName << " ({len(speeds)} points)', "
-        << "fontsize=14, fontweight='bold', pad=20)\n\n";
-
-    pyScript << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='mu [-]')\n";
-    pyScript << "ax.view_init(elev=25, azim=45)\n";
-    pyScript << "plt.tight_layout()\n";
-    pyScript << "plt.savefig('plot_3d_scatter_mu_speed_slip.png', dpi=300, bbox_inches='tight')\n";
-    pyScript << "print('Plot saved as: plot_3d_scatter_mu_speed_slip.png')\n";
-    pyScript << "plt.show()\n";
-
-    pyScript.close();
-    
-    cout << "[OK] Python script generated: " << scriptName << "\n";
-    cout << "  Data source: " << UNIFIED_DATA_FILE << " (unified)\n";
-
-    string pythonCmd = "python " + scriptName;
-    system(pythonCmd.c_str());
-}
-
-// =========================
-// All remaining 3D plots updated to use UNIFIED DATA FILE
-// This eliminates 6 separate CSV files!
+// Helper: Unified 3D Plot Creator (eliminates duplicate plot generation code)
 // =========================
 
-// Forward declarations
-void exportUnifiedPlotData(const CarData& car);
-void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
-                           int nSpeedBins, int nRelBins, const string& carName,
-                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
-                           const vector<double>& rawFx);
-
-// Helper function to ensure unified data and create Python plot script
 static void createUnified3DPlot(const string& scriptName, const string& plotTitle,
                                 const string& filterMask, const string& xCol, const string& yCol,
                                 const string& zCol, const string& colorCol, const string& outputFile,
@@ -3260,6 +2866,67 @@ static void createUnified3DPlot(const string& scriptName, const string& plotTitl
     
     system(("python " + scriptName).c_str());
 }
+
+// =========================
+// Generate 3D Scatter Plot (Fx vs Speed vs Slip) - Uses Unified Data
+// =========================
+void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vector<int>>& cntFx,
+                           int nSpeedBins, int nRelBins, const string& carName,
+                           const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
+                           const vector<double>& rawFx) {
+    
+    // Ensure unified data exists
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        cout << "Exporting unified data file...\n";
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRelSamples_slip = rawSlips;
+        tempCar.slipRelSamples_Fx = rawFx;
+        tempCar.slipRelSamples_speed = rawSpeeds;
+        exportUnifiedPlotData(tempCar);
+    }
+    
+    string filterMask = "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])";
+    createUnified3DPlot("plot_3d_scatter_fx_speed_slip.py",
+                       "3D Scatter: Fx vs Speed vs Slip (OLD Method)",
+                       filterMask, "speed_kph", "slip_relative", "Fx_N", "Fx_N",
+                       "plot_3d_scatter_fx_speed_slip.png", carName);
+}
+
+// =========================
+// =========================
+// Generate 3D Scatter Plot (mu vs Speed vs Slip) - Uses Unified Data
+// =========================
+void generate3DMuScatterPlot(const string& carName,
+    const vector<double>& rawSpeeds, const vector<double>& rawSlips,
+    const vector<double>& rawFx, const vector<double>& rawFz) {
+
+    // Ensure unified data exists
+    if (!fs::exists(UNIFIED_DATA_FILE)) {
+        cout << "Exporting unified data file...\n";
+        CarData tempCar;
+        tempCar.name = carName;
+        tempCar.slipRelSamples_slip = rawSlips;
+        tempCar.slipRelSamples_Fx = rawFx;
+        tempCar.slipRelSamples_speed = rawSpeeds;
+        tempCar.slipRelSamples_Fz = rawFz;
+        exportUnifiedPlotData(tempCar);
+    }
+    
+    string filterMask = "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])";
+    createUnified3DPlot("plot_3d_scatter_mu_speed_slip.py",
+                       "3D Scatter: mu vs Speed vs Slip (OLD Method)",
+                       filterMask, "speed_kph", "slip_relative", "mu", "mu",
+                       "plot_3d_scatter_mu_speed_slip.png", carName);
+}
+
+// =========================
+// All remaining 3D plots updated to use UNIFIED DATA FILE
+// This eliminates 6 separate CSV files!
+// =========================
+
+// Forward declarations
+void exportUnifiedPlotData(const CarData& car);
 
 // =========================
 // Generate 3D Scatter Plot - LOADED RADIUS (Fx vs Speed vs Slip)
@@ -3450,6 +3117,17 @@ void exportUnifiedPlotData(const CarData& car) {
     }
     
     // Write header with all available channels
+    // Column documentation:
+    //   speed_kph: vehicle speed (km/h)
+    //   slip_relative: OLD method slip ratio = (v_rear/v_front - 1)
+    //   slip_loaded_radius: NEW method slip ratio = (omega_rear*R_rear)/(omega_front*R_front) - 1
+    //   Fx_N: longitudinal force (N)
+    //   Fz_N: vertical load on rear axle (N)
+    //   ax_mps2: longitudinal acceleration (m/s^2)
+    //   mu: friction coefficient = Fx/Fz
+    //   omega_*: wheel angular velocities (rad/s)
+    //   R_eff_*: effective tire radii under load (m)
+    //   longitudinal_stiffness_N: tire longitudinal stiffness dFx/dslip (N)
     csv << "speed_kph,slip_relative,slip_loaded_radius,Fx_N,Fz_N,ax_mps2,mu,";
     csv << "omega_front_rad_s,omega_rear_rad_s,R_eff_front_m,R_eff_rear_m,";
     csv << "longitudinal_stiffness_N\n";
@@ -3546,7 +3224,7 @@ void exportUnifiedPlotData(const CarData& car) {
         csv << fixed << setprecision(6);
         csv << speed << ",NaN," << slip_rl << "," << Fx << "," << Fz << "," << ax << ","
             << mu << "," << omega_front << "," << omega_rear << ","
-            << R_eff_front << "," << R_eff_rear << "," << long_stiffness << ",NaN\n";
+            << R_eff_front << "," << R_eff_rear << "," << long_stiffness << "\n";
         
         validCount++;
     }
@@ -3554,7 +3232,7 @@ void exportUnifiedPlotData(const CarData& car) {
     csv.close();
     
     cout << "[OK] Unified data exported: " << UNIFIED_DATA_FILE << " (" << validCount << " points)\n";
-    cout << "     Available channels: speed, slip (relative/loaded), Fx, Fz, ax, mu, omega, R_eff, stiffness\n";
+    cout << "     Columns: speed, slip (relative/loaded), Fx, Fz, ax, mu, omega, R_eff, stiffness\n";
 }
 
 vector<DataChannel> getAvailableDataChannels() {
