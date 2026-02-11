@@ -36,7 +36,7 @@ namespace fs = std::filesystem;
 #define AIR_DENSITY        1.225      // kg/m³ (sea level, 15°C)
 
 // Aerodynamics - DRAG (affects coastdown resistance)
-#define USE_KNOWN_DRAG     1          // 1 = use known drag formula, 0 = fit from coastdown
+#define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
 #define AERO_CDA           1.56          // Drag coefficient × Area (m²) - total CdA of vehicle
 
 // PREDEFINED ROAD LOAD
@@ -50,9 +50,19 @@ namespace fs = std::filesystem;
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
 
-// Rotational inertia equivalence (simple)
+// =========================
+// Rotational Inertia Configuration
+// =========================
+// Rotating components (wheels, drivetrain) add effective mass during acceleration/deceleration
 // m_eq = m * (1 + ROT_MASS_FRAC)
-#define ROT_MASS_FRAC      0.03
+//
+// CHOOSE ONE:
+//   USE_ROTATIONAL_INERTIA = 1: Accurate physics, use m_eq everywhere (coastdown + WOT)
+//   USE_ROTATIONAL_INERTIA = 0: Simplified model, use m everywhere (ignore rotating mass)
+//
+// CRITICAL: This flag affects BOTH coastdown and WOT calculations for consistency!
+#define USE_ROTATIONAL_INERTIA      1      // 1 = include rotational inertia, 0 = ignore (simplification)
+#define ROT_MASS_FRAC               0.03   // Typical value: 3% additional equivalent mass (only used if enabled)
 
 // Tire effective rolling radius model: R_eff(Fz) = R_EFF_A * Fz_wheel + R_EFF_B
 // Empirical fit: R_eff = 2e-5 * Fz + 0.211
@@ -290,7 +300,7 @@ struct GearShiftState {
 };
 
 // =========================
-// Retrospective Gear Change Filter (for auto mode)
+// Retrospective Gear Change Filter with Fail-Safe (for auto mode + fallback)
 // =========================
 struct RetrospectiveGearFilter {
     struct BufferedSample {
@@ -301,25 +311,33 @@ struct RetrospectiveGearFilter {
         BufferedSample(size_t idx, double t) : originalIndex(idx), timestamp(t), rejected(false) {}
     };
     
-    deque<BufferedSample> buffer;  // zamiast vector
+    deque<BufferedSample> buffer;
     double bufferDurationSec;
     double preShiftMargin;
     double postShiftMargin;
+    double manualRejectTime;  // Time to reject after manual gear change detection
     
-    RetrospectiveGearFilter(double bufferSec, double preMargin, double postMargin) 
-        : bufferDurationSec(bufferSec), preShiftMargin(preMargin), postShiftMargin(postMargin) {}
+    // Fail-safe tracking
+    int lastGear;
+    vector<double> recentAutoModeEventTimes;  // Track recent gear_change_time events
     
-    // Add sample and check for gear change events
-    // Returns indices of samples that can now be released from buffer (old enough)
-    vector<size_t> addSampleAndGetReleased(size_t sampleIdx, double timestamp, double gearChangeTimeMs) {
+    RetrospectiveGearFilter(double bufferSec, double preMargin, double postMargin, double manualReject) 
+        : bufferDurationSec(bufferSec), preShiftMargin(preMargin), postShiftMargin(postMargin),
+          manualRejectTime(manualReject), lastGear(-1) {}
+    
+    // Add sample and check for gear change events (auto mode + fail-safe)
+    // Returns indices of samples that can now be released from buffer
+    vector<size_t> addSampleAndGetReleased(size_t sampleIdx, double timestamp, 
+                                            double gearChangeTimeMs, int currentGear) {
         // Add new sample to buffer
         buffer.push_back(BufferedSample(sampleIdx, timestamp));
         
-        // If gear_change_time > 0, this means a shift just completed
+        // PRIMARY: gear_change_time event (auto mode)
         if (gearChangeTimeMs > 0.0) {
+            recentAutoModeEventTimes.push_back(timestamp);
             double shiftDurationSec = gearChangeTimeMs / 1000.0;
             
-            // Reject samples from (timestamp - shiftDuration - preMargin) to (timestamp + postMargin)
+            // Retrospective rejection based on shift duration
             double rejectStartTime = timestamp - shiftDurationSec - preShiftMargin;
             double rejectEndTime = timestamp + postShiftMargin;
             
@@ -330,7 +348,46 @@ struct RetrospectiveGearFilter {
             }
         }
         
-        // Release samples older than buffer duration (and not rejected by future events)
+        // FAIL-SAFE: detect gear value change
+        if (currentGear != lastGear && lastGear > 0 && currentGear > 0) {
+            // Check if this gear change was covered by a recent auto mode event
+            bool coveredByAutoMode = false;
+            for (double eventTime : recentAutoModeEventTimes) {
+                // If auto mode event happened within 1.5 seconds of this gear change,
+                // consider it "covered" (same gear change detected by both methods)
+                if (fabs(eventTime - timestamp) < 1.5) {
+                    coveredByAutoMode = true;
+                    break;
+                }
+            }
+            
+            // If NOT covered by auto mode, apply manual-style filtering
+            if (!coveredByAutoMode) {
+                // Apply manual rejection window around the gear change
+                double manualRejectStart = timestamp - 0.2;  // Small pre-margin
+                double manualRejectEnd = timestamp + manualRejectTime;
+                
+                for (auto& sample : buffer) {
+                    if (sample.timestamp >= manualRejectStart && sample.timestamp <= manualRejectEnd) {
+                        sample.rejected = true;
+                    }
+                }
+            }
+        }
+        
+        lastGear = currentGear;
+        
+        // Clean up old auto mode event timestamps (keep only recent ones)
+        auto it = recentAutoModeEventTimes.begin();
+        while (it != recentAutoModeEventTimes.end()) {
+            if (timestamp - *it > bufferDurationSec + 2.0) {
+                it = recentAutoModeEventTimes.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        
+        // Release samples older than buffer duration
         vector<size_t> releasedIndices;
         double cutoffTime = timestamp - bufferDurationSec;
         
@@ -338,7 +395,7 @@ struct RetrospectiveGearFilter {
             if (!buffer.front().rejected) {
                 releasedIndices.push_back(buffer.front().originalIndex);
             }
-            buffer.pop_front();  // ✅ Zmiana z buffer.erase(buffer.begin())
+            buffer.pop_front();
         }
         
         return releasedIndices;
@@ -885,22 +942,51 @@ void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff
              << AIR_DENSITY << " * v^2\n";
         file << "Front: " << (1.0 - AERO_DIST) * 100 << "%, Rear: " << AERO_DIST * 100 << "%\n";
     }
+    
+    file << "\nRotational inertia: ";
+    if (USE_ROTATIONAL_INERTIA) {
+        file << "Included in analysis (m_eq = " << VEHICLE_MASS_KG * (1.0 + ROT_MASS_FRAC) 
+             << " kg, +" << (ROT_MASS_FRAC * 100) << "%)\n";
+    } else {
+        file << "Not included (using m = " << VEHICLE_MASS_KG << " kg)\n";
+    }
 
-    file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N\n";
+    file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N";
+    
+    // Add separate columns for rolling vs drag breakdown when using known drag
+    if (USE_KNOWN_DRAG) {
+        file << ",F_old_rolling_N,F_new_rolling_N,F_drag_N";
+    }
+    file << "\n";
+    
     for (double v = 0; v <= 120; v += 5) {
-        double f_old = oldCoeff.A + oldCoeff.B * v + oldCoeff.C * v * v;
-        double f_new = newCoeff.A + newCoeff.B * v + newCoeff.C * v * v;
-        double f_combined = combinedCoeff.A + combinedCoeff.B * v + combinedCoeff.C * v * v;
+        // Rolling resistance (A + B*v)
+        double f_old_rolling = oldCoeff.A + oldCoeff.B * v + oldCoeff.C * v * v;
+        double f_new_rolling = newCoeff.A + newCoeff.B * v + newCoeff.C * v * v;
+        double f_combined_rolling = combinedCoeff.A + combinedCoeff.B * v + combinedCoeff.C * v * v;
         
-        // Add drag force if using known drag model
+        // Total force (rolling + drag if applicable)
+        double f_old = f_old_rolling;
+        double f_new = f_new_rolling;
+        double f_combined = f_combined_rolling;
+        double f_drag = 0.0;
+        
+        // CRITICAL FIX: Add drag force to ALL coefficients consistently
         if (USE_KNOWN_DRAG) {
-            double f_drag = calcDragForce(v);
-            f_new += f_drag;
-            f_combined += f_drag;
+            f_drag = calcDragForce(v);
+            f_old += f_drag;      // ✓ Now OLD also includes drag
+            f_new += f_drag;      // ✓ NEW includes drag
+            f_combined += f_drag; // ✓ COMBINED includes drag
         }
         
         file << v << "," << f_old << "," << f_new << "," << f_combined << ","
-            << (f_new - f_old) << "," << (f_combined - f_old) << "\n";
+            << (f_new - f_old) << "," << (f_combined - f_old);
+        
+        // Add breakdown columns if using known drag
+        if (USE_KNOWN_DRAG) {
+            file << "," << f_old_rolling << "," << f_new_rolling << "," << f_drag;
+        }
+        file << "\n";
     }
 
     file.close();
@@ -1035,6 +1121,9 @@ static vector<int> interpolateVectorInt(const vector<double>& srcTimes, const ve
 // Sparse Data Channel Structure (NEW)
 // =========================
 
+// Configuration for gap detection
+#define MAX_INTERPOLATION_GAP_SEC  2.0  // Mark as invalid if gap > 2 seconds
+
 struct SparseChannel {
     vector<double> times;
     vector<double> values;
@@ -1047,6 +1136,10 @@ struct SparseChannel {
     bool empty() const { return times.empty(); }
     
     double getFirst() const { return values.empty() ? 0.0 : values.front(); }
+    
+    // Get time coverage range
+    double getStartTime() const { return times.empty() ? 0.0 : times.front(); }
+    double getEndTime() const { return times.empty() ? 0.0 : times.back(); }
 };
 
 struct SparseChannelInt {
@@ -1614,8 +1707,9 @@ void generateCoastdownPlot(const CarData& car) {
     
     pyScript << "v_curve = np.linspace(v_min, v_max, 200)\n\n";
     
+    // CRITICAL: Drag is added to the fitted curve here, just like in the comparison CSV
     pyScript << "if USE_KNOWN_DRAG:\n";
-    pyScript << "    # Drag force calculation\n";
+    pyScript << "    # Drag force calculation (consistent with comparison CSV)\n";
     pyScript << "    def calc_drag(v_kph):\n";
     pyScript << "        v_mps = v_kph * KPH_TO_MPS\n";
     pyScript << "        return 0.5 * AERO_CDA * AIR_DENSITY * v_mps * v_mps\n";
@@ -4409,7 +4503,7 @@ CarData currentCar;
     // =========================
 
     const double m = VEHICLE_MASS_KG;
-    // const double m_eq = m * (1.0 + ROT_MASS_FRAC);
+    const double m_analysis = USE_ROTATIONAL_INERTIA ? (m * (1.0 + ROT_MASS_FRAC)) : m;
 
     // Storage for all-files mode
     vector<double> allFilesCoastV, allFilesCoastF;
@@ -4469,7 +4563,7 @@ CarData currentCar;
         int cRL = findColByKey(header, { "rear_left_speed" });
         int cRR = findColByKey(header, { "rear_right_speed" });
         int cTPS = findColByKey(header, { "tps", "throttle" });
-        int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed", "speed" });
+        int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
         int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
         int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
         int cGearChangeTimeCol = findColByKey(header, { "gear_change_time" });
@@ -4723,13 +4817,13 @@ CarData currentCar;
         // =========================
         // COLLECT COASTDOWN DATA FROM THIS FILE (z retrospektywnym filtrowaniem)
         // =========================
-        const double m = VEHICLE_MASS_KG;
 
-        // Initialize retrospective filter for coastdown (if in auto mode)
+        // Initialize retrospective filter for coastdown (with fail-safe)
         RetrospectiveGearFilter coastGearFilter(
             GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC,
             COAST_PRE_SHIFT_MARGIN,
-            COAST_POST_SHIFT_MARGIN
+            COAST_POST_SHIFT_MARGIN,
+            COASTDOWN_GEAR_CHANGE_REJECT_TIME  // Manual mode fallback time
         );
 
         struct PotentialCoastSample {
@@ -4769,12 +4863,13 @@ CarData currentCar;
                 continue;  // Reject: braking or turning
             }
             
-            // F_coast = m * |a| (force resisting motion)
-            double F_coast = m * fabs(ax);
+            // F_coast = m_analysis * |a| (force resisting motion)
+            // Uses same mass as WOT for consistency
+            double F_coast = m_analysis * fabs(ax);
             
             // Apply gear change filtering
             if (GEAR_CHANGE_FILTER_MODE_COAST == 2 && fd.hasGearChangeTime) {
-                // AUTO MODE: Use retrospective filter
+                // AUTO MODE with FAIL-SAFE: Use retrospective filter
                 size_t potentialIdx = potentialCoastSamples.size();
                 
                 PotentialCoastSample pcs;
@@ -4782,11 +4877,15 @@ CarData currentCar;
                 pcs.force = F_coast;
                 potentialCoastSamples.push_back(pcs);
                 
-                // Add to filter and get released indices
+                // Get current gear (or -1 if not available)
+                int currentGear = (fd.hasGear && i < fd.gear.size()) ? fd.gear[i] : -1;
+                
+                // Add to filter and get released indices (now with gear value for fail-safe)
                 vector<size_t> released = coastGearFilter.addSampleAndGetReleased(
                     potentialIdx,
                     fd.t_s[i],
-                    fd.gearChangeTime[i]
+                    fd.gearChangeTime[i],
+                    currentGear
                 );
                 
                 // Process released samples
@@ -4959,7 +5058,15 @@ CarData currentCar;
             }
         }
 
-        cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n\n";
+        cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n";
+        
+        if (USE_ROTATIONAL_INERTIA) {
+            cout << "Using equivalent mass m_eq = " << (VEHICLE_MASS_KG * (1.0 + ROT_MASS_FRAC)) 
+                 << " kg (includes " << (ROT_MASS_FRAC * 100) << "% rotational inertia)\n";
+        } else {
+            cout << "Using vehicle mass m = " << VEHICLE_MASS_KG << " kg (rotational inertia ignored)\n";
+        }
+        cout << "\n";
         }
         // =========================
         // PHASE 3: PROCESS WOT DATA (using combined coastdown fit)
@@ -4969,8 +5076,7 @@ CarData currentCar;
             cout << "=== PHASE 3: Processing WOT data from all files ===\n\n";
         }
 
-        // const double m = VEHICLE_MASS_KG;
-        const double m_eq = m * (1.0 + ROT_MASS_FRAC);
+        // m and m_analysis already defined in coastdown section above
 
         int nSpeedBins = (int)ceil((SPEED_MAX_BIN - SPEED_MIN_BIN) / SPEED_BIN_W);
         int nRelBins = (int)ceil((SLIP_REL_MAX - SLIP_REL_MIN) / SLIP_REL_BIN_W);
@@ -4985,13 +5091,9 @@ CarData currentCar;
         // Open output files
         ofstream outSamples(OUT_SAMPLES_FILE);
         ofstream outSlipRelBins(OUT_FX_VS_SLIP_REL_FILE);
-        ofstream outSlipRelCurrent(OUT_FX_VS_SLIP_REL_CURRENT);
         ofstream outSlipRLBins(OUT_FX_VS_SLIP_RL_FILE);
-        ofstream outSlipRLCurrent(OUT_FX_VS_SLIP_RL_CURRENT);
         ofstream outOptSlipSpeed(OUT_OPT_SLIP_VS_SPEED_FILE);
-        ofstream outOptSlipCurrent(OUT_OPT_SLIP_CURRENT_FILE);
         ofstream outOptSlipRLSpeed(OUT_OPT_SLIP_RL_VS_SPEED_FILE);
-        ofstream outOptSlipRLCurrent(OUT_OPT_SLIP_RL_CURRENT_FILE);
 
         outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_loaded_radius,"
                    << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_road_N,Fx_est_N\n";
@@ -5005,15 +5107,20 @@ CarData currentCar;
                 cout << "Processing WOT from: " << fd.filename << "\n";
             }
 
+            // OLD method: velocity-based slip
             vector<double> fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz, fileWotAx;
-            vector<double> fileWotSlipRL;  // NEW: loaded radius slip
+            
+            // NEW method: loaded radius slip (separate arrays to prevent alignment issues)
+            vector<double> fileWotSlipRL, fileWotFxRL, fileWotSpeedRL, fileWotFzRL, fileWotAxRL;
 
-            // Initialize retrospective filter for WOT (if in auto mode)
+            // Initialize retrospective filter for WOT (with fail-safe)
             RetrospectiveGearFilter wotGearFilter(
                 GEAR_CHANGE_RETROSPECTIVE_BUFFER_SEC,
                 WOT_PRE_SHIFT_MARGIN,
-                WOT_POST_SHIFT_MARGIN
+                WOT_POST_SHIFT_MARGIN,
+                WOT_GEAR_CHANGE_REJECT_TIME  // Manual mode fallback time
             );
+            
             
             // Store potential WOT samples with their indices
             vector<size_t> potentialWotIndices;
@@ -5084,7 +5191,7 @@ CarData currentCar;
                 } else {
                     Froad = A + B * vF + C * vF * vF;
                 }
-                double Fx = m_eq * ax + Froad;
+                double Fx = m_analysis * ax + Froad;
 
                 // Write sample to output
                 string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
@@ -5102,8 +5209,8 @@ CarData currentCar;
 
                 if (meetsWotCriteria) {
                     // Apply gear change filtering
-                    if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && fd.hasGearChangeTime) {
-                        // AUTO MODE: Use retrospective filter
+                    if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && (fd.hasGearChangeTime || fd.hasGear)) {
+                        // AUTO MODE with FAIL-SAFE: Use retrospective filter
                         size_t potentialIdx = potentialSamples.size();
                         
                         // Store sample temporarily
@@ -5118,11 +5225,15 @@ CarData currentCar;
                         ps.hasSlipRL = isfinite(slipRL);
                         potentialSamples.push_back(ps);
                         
-                        // Add to filter and get released indices
+                        // Get current gear (or -1 if not available)
+                        int currentGear = (fd.hasGear && i < fd.gear.size()) ? fd.gear[i] : -1;
+                        
+                        // Add to filter and get released indices (now with gear value for fail-safe)
                         vector<size_t> released = wotGearFilter.addSampleAndGetReleased(
                             potentialIdx,
                             fd.t_s[i],
-                            fd.gearChangeTime[i]
+                            fd.gearChangeTime[i],
+                            currentGear
                         );
                         
                         // Process released samples
@@ -5152,9 +5263,13 @@ CarData currentCar;
                                 }
                             }
                             
-                            // NEW loaded radius method
+                            // NEW loaded radius method - store complete sample data
                             if (releasedSample.hasSlipRL) {
                                 fileWotSlipRL.push_back(releasedSample.slipRL);
+                                fileWotFxRL.push_back(releasedSample.fx);
+                                fileWotSpeedRL.push_back(releasedSample.speed);
+                                fileWotFzRL.push_back(releasedSample.fz);
+                                fileWotAxRL.push_back(releasedSample.ax);
                                 
                                 // Add to 2D grid - NEW method
                                 double v = releasedSample.speed;
@@ -5205,9 +5320,13 @@ CarData currentCar;
                                 }
                             }
 
-                            // NEW loaded radius method
+                            // NEW loaded radius method - store complete sample data
                             if (isfinite(slipRL)) {
                                 fileWotSlipRL.push_back(slipRL);
+                                fileWotFxRL.push_back(Fx);
+                                fileWotSpeedRL.push_back(vF);
+                                fileWotFzRL.push_back(fzR);
+                                fileWotAxRL.push_back(ax);
                                 
                                 // Add to combined 2D grid - NEW method
                                 if (vF >= SPEED_MIN_BIN && vF < SPEED_MAX_BIN &&
@@ -5254,9 +5373,13 @@ CarData currentCar;
                         }
                     }
                     
-                    // NEW loaded radius method
+                    // NEW loaded radius method - store complete sample data
                     if (sample.hasSlipRL) {
                         fileWotSlipRL.push_back(sample.slipRL);
+                        fileWotFxRL.push_back(sample.fx);
+                        fileWotSpeedRL.push_back(sample.speed);
+                        fileWotFzRL.push_back(sample.fz);
+                        fileWotAxRL.push_back(sample.ax);
                         
                         // Add to 2D grid - NEW method
                         double v = sample.speed;
@@ -5278,38 +5401,103 @@ CarData currentCar;
     mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
     
     // Merge into car data - NEW loaded radius method
-    // Need to align Fx, Speed, Fz, Ax with slipRL samples
-    vector<double> alignedRLFx, alignedRLSpeed, alignedRLFz, alignedRLAx;
-    if (fileWotSlipRL.size() == fileWotSlipRel.size()) {
-        // They should be same size if both methods succeeded
-        alignedRLFx = fileWotFx;
-        alignedRLSpeed = fileWotSpeed;
-        alignedRLFz = fileWotFz;
-        alignedRLAx = fileWotAx;
-    } else {
-        // In case of mismatch, we need to re-align
-        // This shouldn't happen normally, but handle gracefully
-        alignedRLFx.resize(fileWotSlipRL.size());
-        alignedRLSpeed.resize(fileWotSlipRL.size());
-        alignedRLFz.resize(fileWotSlipRL.size());
-        alignedRLAx.resize(fileWotSlipRL.size());
-        size_t minSize = min(fileWotSlipRL.size(), fileWotFx.size());
-        for (size_t i = 0; i < minSize; i++) {
-            alignedRLFx[i] = fileWotFx[i];
-            alignedRLSpeed[i] = fileWotSpeed[i];
-            alignedRLFz[i] = fileWotFz[i];
-            if (i < fileWotAx.size()) {
-                alignedRLAx[i] = fileWotAx[i];
-            }
-        }
-    }
-    mergeSlipRLData(currentCar, fileWotSlipRL, alignedRLFx, alignedRLSpeed, alignedRLFz, alignedRLAx);
+    // Each method now has its own properly aligned arrays, no alignment needed
+    mergeSlipRLData(currentCar, fileWotSlipRL, fileWotFxRL, fileWotSpeedRL, fileWotFzRL, fileWotAxRL);
 
     if (processAllFiles) {
         cout << "  -> " << fileWotSlipRel.size() << " WOT samples (OLD method)\n";
         cout << "  -> " << fileWotSlipRL.size() << " WOT samples (NEW loaded radius method)\n";
+        
+        // Sanity check: NEW method arrays should all have same size
+        if (fileWotSlipRL.size() != fileWotFxRL.size() || 
+            fileWotSlipRL.size() != fileWotSpeedRL.size() || 
+            fileWotSlipRL.size() != fileWotFzRL.size() || 
+            fileWotSlipRL.size() != fileWotAxRL.size()) {
+            cerr << "ERROR: NEW method array size mismatch in " << fd.filename << "\n";
+            cerr << "  slipRL: " << fileWotSlipRL.size() 
+                 << ", FxRL: " << fileWotFxRL.size()
+                 << ", speedRL: " << fileWotSpeedRL.size()
+                 << ", FzRL: " << fileWotFzRL.size()
+                 << ", axRL: " << fileWotAxRL.size() << "\n";
+        }
     }
     }
+    
+    // =========================
+    // REBUILD 2D GRIDS FROM COMPLETE DATASET
+    // =========================
+    // 
+    // CRITICAL FIX: The 2D grids (sumFxCombined, cntFxCombined, etc.) were only
+    // filled during the current file processing loop, so they only contain NEW data.
+    // But currentCar.* vectors contain ALL accumulated samples (old + new).
+    // 
+    // This causes inconsistency:
+    //   - Slip bins are computed from ALL samples (currentCar.*)
+    //   - Optimal slip maps are computed from NEW-only samples (2D grids)
+    // 
+    // Fix: Rebuild grids from currentCar.* after merging to ensure consistency.
+    
+    cout << "\n=== Rebuilding 2D grids from complete dataset ===\n";
+    cout << "This ensures slip bins and optimal slip maps use the same data.\n";
+    
+    // Clear existing grids (they only contain current-run data)
+    for (int vb = 0; vb < nSpeedBins; vb++) {
+        for (int sb = 0; sb < nRelBins; sb++) {
+            sumFxCombined[vb][sb] = 0.0;
+            cntFxCombined[vb][sb] = 0;
+        }
+        for (int sb = 0; sb < nRLBins; sb++) {
+            sumFxRLCombined[vb][sb] = 0.0;
+            cntFxRLCombined[vb][sb] = 0;
+        }
+    }
+    
+    // Rebuild OLD method grid from ALL stored samples
+    int oldMethodSamples = 0;
+    for (size_t i = 0; i < currentCar.slipRelSamples_slip.size(); i++) {
+        double v = currentCar.slipRelSamples_speed[i];
+        double s = currentCar.slipRelSamples_slip[i];
+        double Fx = currentCar.slipRelSamples_Fx[i];
+        
+        if (!isfinite(v) || !isfinite(s) || !isfinite(Fx)) continue;
+        if (v < SPEED_MIN_BIN || v >= SPEED_MAX_BIN) continue;
+        if (s < SLIP_REL_MIN || s >= SLIP_REL_MAX) continue;
+        
+        int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+        int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
+        
+        if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
+            sumFxCombined[vb][sb] += Fx;
+            cntFxCombined[vb][sb] += 1;
+            oldMethodSamples++;
+        }
+    }
+    
+    // Rebuild NEW loaded radius method grid from ALL stored samples
+    int newMethodSamples = 0;
+    for (size_t i = 0; i < currentCar.slipRLSamples_slip.size(); i++) {
+        double v = currentCar.slipRLSamples_speed[i];
+        double s = currentCar.slipRLSamples_slip[i];
+        double Fx = currentCar.slipRLSamples_Fx[i];
+        
+        if (!isfinite(v) || !isfinite(s) || !isfinite(Fx)) continue;
+        if (v < SPEED_MIN_BIN || v >= SPEED_MAX_BIN) continue;
+        if (s < SLIP_RL_MIN || s >= SLIP_RL_MAX) continue;
+        
+        int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
+        int sb = (int)floor((s - SLIP_RL_MIN) / SLIP_RL_BIN_W);
+        
+        if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRLBins) {
+            sumFxRLCombined[vb][sb] += Fx;
+            cntFxRLCombined[vb][sb] += 1;
+            newMethodSamples++;
+        }
+    }
+    
+    cout << "✓ Grid rebuild complete:\n";
+    cout << "  OLD method: " << oldMethodSamples << " samples in 2D grid\n";
+    cout << "  NEW method: " << newMethodSamples << " samples in 2D grid\n";
+    cout << "  Both slip bins and optimal slip maps now use the same complete dataset.\n\n";
     
     // =========================
     // WRITE OUTPUT FILES
@@ -5395,13 +5583,9 @@ CarData currentCar;
 
     outSamples.close();
     outSlipRelBins.close();
-    outSlipRelCurrent.close();
     outSlipRLBins.close();
-    outSlipRLCurrent.close();
     outOptSlipSpeed.close();
-    outOptSlipCurrent.close();
     outOptSlipRLSpeed.close();
-    outOptSlipRLCurrent.close();
 
     // =========================
     // INTERACTIVE PLOT MENU (available after single file OR all-files)
