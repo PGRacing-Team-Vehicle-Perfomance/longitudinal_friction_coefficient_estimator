@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Coastdown data points
-speeds = [19.6437, 19.7187, 19.7937, 19.8125, 19.9062, 7.31875, 6.875, 7.25, 5.07188, 8.8875, 7.6875, 5.1875, 5.25, 5.775, 5.625, 5.525, 21.6594, 25.6313]
+speeds = [19.6438, 19.7188, 19.7937, 19.8125, 19.9062, 7.31875, 6.875, 7.25, 5.07188, 8.8875, 7.6875, 5.1875, 5.25, 5.775, 5.625, 5.525, 21.6594, 25.6313]
 
 forces = [16.9694, 31.1106, 31.8177, 24.7471, 16.9694, 147.068, 435.549, 492.113, 461.003, 769.281, 534.537, 712.716, 687.262, 425.65, 405.145, 366.964, 174.644, 678.777]
 
@@ -15,7 +15,7 @@ num_points = 18
 timestamp = '2026-02-11 14:09:28'
 
 # Aerodynamic parameters
-USE_KNOWN_DRAG = 1
+USE_KNOWN_DRAG = 0
 AERO_CDA = 1.56
 AIR_DENSITY = 1.225
 KPH_TO_MPS = 0.277778
@@ -38,7 +38,7 @@ if USE_KNOWN_DRAG:
     curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + drag(v)'
 else:
     F_curve = A + B * v_curve + C * v_curve**2
-    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + {C:.6f}*v?'
+    curve_label = f'Fit: F = {A:.2f} + {B:.4f}*v + {C:.6f}*v2'
 
 # Calculate residuals
 if speeds and forces:

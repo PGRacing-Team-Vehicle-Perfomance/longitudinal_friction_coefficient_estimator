@@ -9,9 +9,9 @@ df = pd.read_csv('unified_plot_data.csv')
 print(f'Loaded {len(df)} data points')
 
 # Extract channels
-x = df['slip_relative'].values
-y = df['mu'].values
-z = df['speed_kph'].values
+x = df['Fx_N'].values
+y = df['slip_loaded_radius'].values
+z = df['Fz_N'].values
 mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
 c = z  # Color by z-axis if no color channel specified
 x, y, z = x[mask], y[mask], z[mask]
@@ -23,11 +23,11 @@ fig = plt.figure(figsize=(14, 10))
 ax = fig.add_subplot(111, projection='3d')
 
 scatter = ax.scatter(x, y, z, c=c, cmap='viridis', s=2, alpha=0.6, edgecolors='none')
-fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='speed_kph')
+fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='Fz_N')
 
-ax.set_xlabel('slip_relative', fontsize=12, fontweight='bold', labelpad=10)
-ax.set_ylabel('mu', fontsize=12, fontweight='bold', labelpad=10)
-ax.set_zlabel('speed_kph', fontsize=12, fontweight='bold', labelpad=10)
+ax.set_xlabel('Fx_N', fontsize=12, fontweight='bold', labelpad=10)
+ax.set_ylabel('slip_loaded_radius', fontsize=12, fontweight='bold', labelpad=10)
+ax.set_zlabel('Fz_N', fontsize=12, fontweight='bold', labelpad=10)
 ax.set_title('Custom 3D Plot - baseline', fontsize=14, fontweight='bold', pad=20)
 ax.view_init(elev=25, azim=45)
 plt.tight_layout()

@@ -84,6 +84,65 @@ namespace fs = std::filesystem;
 #define COAST_MIN_DECEL    -0.05      // must be decelerating at least a little (m/s^2)
 #define COAST_MAX_DECEL    -5.0       // ignore huge braking events (m/s^2), keep it "coast-ish"
 
+// =========================
+// BRAKE SLIP ANALYSIS CONFIGURATION
+// =========================
+#define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
+
+// Brake detection thresholds
+#define BRAKE_MIN_PRESSURE           1.0       // Minimum brake pressure (bar) to consider as braking
+#define BRAKE_MIN_SPEED              5.0      // Minimum speed (km/h) for brake analysis
+#define BRAKE_MIN_DECEL              -2.0      // Minimum deceleration (m/s2) for valid braking
+
+// Wheel rotational inertia (kg*m2)
+#define WHEEL_INERTIA_FRONT          0.85      // Front wheel rotational inertia IR (typical for racing)
+#define WHEEL_INERTIA_REAR           0.85      // Rear wheel rotational inertia IR
+
+// Brake system constants (for torque calculation)
+#define BRAKE_MU_PAD                 0.45      // Brake pad friction coefficient
+#define BRAKE_PISTON_AREA_FRONT      0.0018    // Front brake piston area (m2)
+#define BRAKE_PISTON_AREA_REAR       0.0018    // Rear brake piston area (m2)
+#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.088      // Front brake disc effective radius (m)
+#define BRAKE_EFFECTIVE_RADIUS_REAR  0.085     // Rear brake disc effective radius (m)
+
+// RLS algorithm initialization
+#define RLS_INITIAL_MU               0.8       // Initial friction coefficient estimate
+#define RLS_INITIAL_P                1.0       // Initial covariance
+#define RLS_MIN_P                    1e-6      // Minimum covariance (prevent numerical issues)
+#define RLS_MAX_P                    1e8       // Maximum covariance
+
+// RLS convergence filtering (removes initial transient samples)
+#define RLS_SKIP_INITIAL_SAMPLES     10        // Skip first N samples per event (unstable convergence)
+#define RLS_USE_COVARIANCE_FILTER    1         // 1 = also require P < threshold for acceptance
+#define RLS_COVARIANCE_THRESHOLD     1e3       // Accept samples only when P < this value
+
+// Brake slip ratio binning
+#define BRAKE_SLIP_BIN_W             0.05      // Brake slip ratio bin width
+#define BRAKE_SLIP_MIN               -2.0      // Minimum brake slip ratio
+#define BRAKE_SLIP_MAX               0.5       // Maximum brake slip ratio (1 = locked wheel)
+
+// Brake event segmentation with state machine
+#define MIN_BRAKE_EVENT_DURATION     2.0       // Minimum event duration (seconds) to be considered valid
+
+// Brake event state machine thresholds
+#define BRAKE_PRESSURE_ON_THRESHOLD  2.0       // Pressure to enter BrakeApply state (bar)
+#define BRAKE_PRESSURE_OFF_THRESHOLD 0.1       // Pressure to end event (bar)
+#define BRAKE_DPDT_ON_THRESHOLD      5.0       // dp/dt to detect apply phase (bar/s)
+#define BRAKE_DPDT_OFF_THRESHOLD     -5.0      // dp/dt to detect release phase (bar/s)
+#define BRAKE_DPDT_HOLD_BAND         3.0       // dp/dt band for hold detection (bar/s)
+#define BRAKE_STATE_MIN_SPEED        5.0       // Minimum speed to continue event (km/h)
+
+// Export options: which brake phases to include in analysis
+// Bit flags: 0x1=Apply, 0x2=Hold, 0x4=Release (can combine, e.g., 0x3=Apply+Hold)
+#define BRAKE_EXPORT_PHASES          0x3       // Default: export all phases (0x1 | 0x2 | 0x4)
+
+// Reference speed filter for brake slip analysis
+#define USE_BRAKE_REFERENCE_FILTER   0         // 1 = use complementary filter, 0 = use GPS only
+#define BRAKE_FILTER_GPS_WEIGHT      0.7       // Weight for GPS (low freq truth)
+#define BRAKE_FILTER_WHEEL_WEIGHT    0.2       // Weight for non-slipping wheel (when valid)
+#define BRAKE_FILTER_ACCEL_WEIGHT    0.1       // Weight for integrated acceleration
+#define BRAKE_FILTER_MAX_SLIP_TRUST  1.00      // Max slip ratio to trust wheel speed
+
 // OPTIONAL: Coastdown filtering with brake and yaw detection
 #define USE_COASTDOWN_BRAKE_YAW_FILTER 1      // 1 = enable brake and yaw filtering
 
@@ -99,6 +158,12 @@ namespace fs = std::filesystem;
 #define AUTO_DETECT_SAMPLE_RATE       1          // 1 = auto-detect sample rate from input data, 0 = use defined below
 #define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
 #define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
+
+// OPTIONAL: Auto-detect GPS speed delay and shift before interpolation
+#define ENABLE_GPS_DELAY_AUTO_SYNC    1          // 1 = estimate GPS delay vs wheel/accel, 0 = disable
+#define GPS_DELAY_MAX_SEC             2.0        // Max absolute delay to search (seconds)
+#define GPS_DELAY_MIN_SPEED_KPH       5.0        // Minimum speed for correlation (km/h)
+#define GPS_DELAY_MIN_SAMPLES         250         // Minimum samples for delay estimation
 
 // =========================
 // Gear Change Filtering Configuration
@@ -150,6 +215,8 @@ namespace fs = std::filesystem;
 #define OUT_OPT_SLIP_RL_VS_SPEED_FILE "out_optimal_slip_loaded_radius_vs_speed_bins.csv"
 #define OUT_OPT_SLIP_RL_CURRENT_FILE  "out_optimal_slip_loaded_radius_vs_speed_bins_current.csv"
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
+#define OUT_BRAKE_SAMPLES_FILE     "out_brake_slip_samples.csv"
+#define OUT_BRAKE_SLIP_BINS_FILE   "out_brake_slip_bins.csv"
 
 // All 3D plots now use unified_plot_data.csv (exported by custom plot system)
 #define UNIFIED_DATA_FILE "unified_plot_data.csv"
@@ -186,13 +253,23 @@ struct CarData {
     vector<double> slipRelSamples_Fx;      // corresponding Fx values
     vector<double> slipRelSamples_speed;   // corresponding speed values
     vector<double> slipRelSamples_Fz;      // corresponding Fz values (rear axle)
-    
+
     // NEW METHOD: loaded radius slip ratio (omega_rear*R_l_rear / omega_front*R_l_front - 1)
     vector<double> slipRLSamples_slip;     // slip ratio values (loaded radius method)
     vector<double> slipRLSamples_Fx;       // corresponding Fx values
     vector<double> slipRLSamples_speed;    // corresponding speed values
     vector<double> slipRLSamples_Fz;       // corresponding Fz values (rear axle)
     vector<double> slipRLSamples_ax;       // corresponding ax values (longitudinal acceleration)
+
+    // BRAKE SLIP ANALYSIS: per-wheel brake data
+    // Format: [wheel][sample] where wheel: 0=FL, 1=FR, 2=RL, 3=RR
+    vector<vector<double>> brakeSlipSamples_slip;       // brake slip ratio (4 wheels)
+    vector<vector<double>> brakeSlipSamples_mu;         // estimated friction coefficient
+    vector<vector<double>> brakeSlipSamples_Fx;         // longitudinal force
+    vector<vector<double>> brakeSlipSamples_Fz;         // vertical load
+    vector<vector<double>> brakeSlipSamples_speed;      // vehicle speed
+    vector<vector<double>> brakeSlipSamples_pressure;   // brake pressure
+    vector<vector<int>> brakeSlipSamples_wheelId;       // wheel identifier (0-3)
 };
 
 // =========================
@@ -291,6 +368,289 @@ struct GearShiftState {
     double shiftCompleteTime;  // timestamp when shift completed (gear_change_time dropped)
 
     GearShiftState() : isShifting(false), shiftCompleteTime(-999.0) {}
+};
+
+// =========================
+// Recursive Least Squares State (for brake slip analysis)
+// =========================
+struct RLSState {
+    double mu;          // Current friction coefficient estimate
+    double P;           // Current covariance
+    double omega_prev;  // Previous wheel angular velocity (rad/s)
+    bool initialized;   // Has the filter been initialized?
+
+    RLSState() : mu(RLS_INITIAL_MU), P(RLS_INITIAL_P), omega_prev(0.0), initialized(false) {}
+
+    void reset() {
+        mu = RLS_INITIAL_MU;
+        P = RLS_INITIAL_P;
+        omega_prev = 0.0;
+        initialized = false;
+    }
+};
+
+// =========================
+// Brake Event State Tracking (for event segmentation with state machine)
+// =========================
+
+enum BrakePhase {
+    BRAKE_IDLE = 0,
+    BRAKE_APPLY = 1,
+    BRAKE_HOLD = 2,
+    BRAKE_RELEASE = 3
+};
+
+struct BrakeEventState {
+    bool wasBraking;           // Was braking in previous sample?
+    double eventStartTime;     // Timestamp when current event started
+    RLSState rls;              // RLS state for this wheel
+
+    // State machine tracking
+    BrakePhase currentPhase;
+    double pressure_prev;      // Previous pressure for dp/dt calculation
+
+    // RLS convergence tracking
+    int samplesSinceEventStart;  // Counter for RLS convergence filter
+
+    // Temporary buffer for current event (cleared when event ends)
+    vector<double> eventSlip;
+    vector<double> eventMu;
+    vector<double> eventFx;
+    vector<double> eventFz;
+    vector<double> eventSpeed;
+    vector<double> eventPressure;
+    vector<int> eventPhase;    // NEW: track which phase each sample belongs to
+
+    BrakeEventState() : wasBraking(false), eventStartTime(-999.0), 
+                        currentPhase(BRAKE_IDLE), pressure_prev(0.0), 
+                        samplesSinceEventStart(0) {}
+
+    // Start new braking event (reset RLS and clear buffer)
+    void startNewEvent(double timestamp, double pressure) {
+        rls.reset();
+        eventStartTime = timestamp;
+        wasBraking = true;
+        currentPhase = BRAKE_APPLY;
+        pressure_prev = pressure;
+        samplesSinceEventStart = 0;  // Reset convergence counter
+
+        // Clear event buffer
+        eventSlip.clear();
+        eventMu.clear();
+        eventFx.clear();
+        eventFz.clear();
+        eventSpeed.clear();
+        eventPressure.clear();
+        eventPhase.clear();
+    }
+
+    // Update state machine based on pressure and dp/dt
+    void updateStateMachine(double pressure, double dt) {
+        if (dt <= 0 || dt > 0.2) return;  // Skip invalid dt
+
+        double dpdt = (pressure - pressure_prev) / dt;
+        pressure_prev = pressure;
+
+        switch (currentPhase) {
+            case BRAKE_IDLE:
+                // Should not happen during event
+                break;
+
+            case BRAKE_APPLY:
+                // Apply → Hold when pressure stabilizes
+                if (fabs(dpdt) < BRAKE_DPDT_HOLD_BAND) {
+                    currentPhase = BRAKE_HOLD;
+                }
+                break;
+
+            case BRAKE_HOLD:
+                // Hold → Release when pressure drops rapidly
+                if (dpdt < BRAKE_DPDT_OFF_THRESHOLD) {
+                    currentPhase = BRAKE_RELEASE;
+                }
+                // Hold → Apply if pressure increases again (re-apply)
+                else if (dpdt > BRAKE_DPDT_ON_THRESHOLD) {
+                    currentPhase = BRAKE_APPLY;
+                }
+                break;
+
+            case BRAKE_RELEASE:
+                // Stay in release until event ends
+                break;
+        }
+    }
+
+    // End current event and return samples if duration threshold met
+    // Only export samples from phases specified in BRAKE_EXPORT_PHASES
+    bool endEvent(double timestamp, double minDuration,
+                  vector<double>& outSlip, vector<double>& outMu,
+                  vector<double>& outFx, vector<double>& outFz,
+                  vector<double>& outSpeed, vector<double>& outPressure) {
+        wasBraking = false;
+        currentPhase = BRAKE_IDLE;
+
+        if (eventStartTime < 0) return false;  // No valid event
+
+        double eventDuration = timestamp - eventStartTime;
+
+        // Only accept events that meet minimum duration
+        if (eventDuration >= minDuration && !eventSlip.empty()) {
+            // Filter samples based on BRAKE_EXPORT_PHASES configuration
+            for (size_t i = 0; i < eventSlip.size(); i++) {
+                int phase = eventPhase[i];
+                bool exportThisPhase = false;
+
+                // Check if this phase should be exported
+                if (phase == BRAKE_APPLY && (BRAKE_EXPORT_PHASES & 0x1)) exportThisPhase = true;
+                if (phase == BRAKE_HOLD && (BRAKE_EXPORT_PHASES & 0x2)) exportThisPhase = true;
+                if (phase == BRAKE_RELEASE && (BRAKE_EXPORT_PHASES & 0x4)) exportThisPhase = true;
+
+                if (exportThisPhase) {
+                    outSlip.push_back(eventSlip[i]);
+                    outMu.push_back(eventMu[i]);
+                    outFx.push_back(eventFx[i]);
+                    outFz.push_back(eventFz[i]);
+                    outSpeed.push_back(eventSpeed[i]);
+                    outPressure.push_back(eventPressure[i]);
+                }
+            }
+
+            // Clear buffers
+            eventSlip.clear();
+            eventMu.clear();
+            eventFx.clear();
+            eventFz.clear();
+            eventSpeed.clear();
+            eventPressure.clear();
+            eventPhase.clear();
+
+            return true;  // Event was valid and saved
+        } else {
+            // Event too short - discard buffered samples
+            eventSlip.clear();
+            eventMu.clear();
+            eventFx.clear();
+            eventFz.clear();
+            eventSpeed.clear();
+            eventPressure.clear();
+            eventPhase.clear();
+
+            return false;  // Event discarded
+        }
+    }
+
+    // Add sample to current event buffer (with RLS convergence filtering)
+    void addSample(double slip, double mu, double fx, double fz, double speed, double pressure) {
+        samplesSinceEventStart++;
+
+        // Skip initial samples (RLS convergence period)
+        if (samplesSinceEventStart <= RLS_SKIP_INITIAL_SAMPLES) {
+            return;  // Don't store - still converging
+        }
+
+        // Optional: also check covariance (P) as convergence indicator
+        if (RLS_USE_COVARIANCE_FILTER) {
+            if (rls.P > RLS_COVARIANCE_THRESHOLD) {
+                return;  // Don't store - covariance still too high (not converged)
+            }
+        }
+
+        // Sample passed convergence filters - store it
+        eventSlip.push_back(slip);
+        eventMu.push_back(mu);
+        eventFx.push_back(fx);
+        eventFz.push_back(fz);
+        eventSpeed.push_back(speed);
+        eventPressure.push_back(pressure);
+        eventPhase.push_back((int)currentPhase);  // Store current phase
+    }
+};
+
+// =========================
+// Reference Speed Filter for Brake Slip Analysis
+// =========================
+
+struct ReferenceSpeedFilter {
+    double vRef;           // Current reference speed estimate (m/s)
+    double vIntegrated;    // Speed from integrated acceleration (m/s)
+    bool initialized;
+
+    ReferenceSpeedFilter() : vRef(0.0), vIntegrated(0.0), initialized(false) {}
+
+    void reset() {
+        vRef = 0.0;
+        vIntegrated = 0.0;
+        initialized = false;
+    }
+
+    // Update filter with new measurements
+    // Returns reference speed in m/s
+    double update(double vGPS_kph, double ax_mps2, double dt,
+                  double vWheelFL_kph, double vWheelFR_kph,
+                  double slipFL, double slipFR) {
+
+        if (!USE_BRAKE_REFERENCE_FILTER) {
+            // Simple mode: just use GPS
+            vRef = vGPS_kph * KPH_TO_MPS;
+            return vRef;
+        }
+
+        if (!initialized && vGPS_kph > 0.0) {
+            vRef = vGPS_kph * KPH_TO_MPS;
+            vIntegrated = vRef;
+            initialized = true;
+            return vRef;
+        }
+
+        if (!initialized) {
+            return 0.0;
+        }
+
+        // Convert inputs to m/s
+        double vGPS_mps = vGPS_kph * KPH_TO_MPS;
+
+        // Update integrated speed
+        if (dt > 0 && dt < 0.2) {
+            vIntegrated += ax_mps2 * dt;
+            vIntegrated = max(0.0, vIntegrated);  // Prevent negative speed
+        }
+
+        // Determine if front wheels can be trusted (low slip = not locked)
+        bool wheelValid = false;
+        double vWheel_mps = 0.0;
+
+        if (isfinite(slipFL) && isfinite(slipFR)) {
+            double avgSlip = 0.5 * (fabs(slipFL) + fabs(slipFR));
+            if (avgSlip < BRAKE_FILTER_MAX_SLIP_TRUST) {
+                wheelValid = true;
+                vWheel_mps = 0.5 * (vWheelFL_kph + vWheelFR_kph) * KPH_TO_MPS;
+            }
+        }
+
+        // Complementary filter: blend sources with adaptive weights
+        double wGPS = BRAKE_FILTER_GPS_WEIGHT;
+        double wWheel = wheelValid ? BRAKE_FILTER_WHEEL_WEIGHT : 0.0;
+        double wAccel = BRAKE_FILTER_ACCEL_WEIGHT;
+
+        // Normalize weights
+        double wSum = wGPS + wWheel + wAccel;
+        if (wSum > 0.0) {
+            wGPS /= wSum;
+            wWheel /= wSum;
+            wAccel /= wSum;
+        }
+
+        // Blend sources
+        vRef = wGPS * vGPS_mps + wWheel * vWheel_mps + wAccel * vIntegrated;
+
+        // Clamp to reasonable bounds
+        vRef = max(0.0, vRef);
+
+        // Pull integrated speed back to filtered estimate (prevent drift)
+        vIntegrated = 0.8 * vIntegrated + 0.2 * vRef;
+
+        return vRef;
+    }
 };
 
 // =========================
@@ -448,6 +808,76 @@ static bool shouldRejectForGearChange(
 static inline double calcEffectiveRadius(double Fz_wheel) {
     double r = R_EFF_A * (-1*Fz_wheel) + R_EFF_B;
     return max(R_MIN_M, r);
+}
+
+// =========================
+// Brake torque calculation
+// =========================
+
+static inline double calcBrakeTorque(double pressure_bar, bool isFront) {
+    // T_brake = mu_pad * piston_area * pressure * effective_radius * 100000 (bar to Pa)
+    double pistonArea = isFront ? BRAKE_PISTON_AREA_FRONT : BRAKE_PISTON_AREA_REAR;
+    double effectiveRadius = isFront ? BRAKE_EFFECTIVE_RADIUS_FRONT : BRAKE_EFFECTIVE_RADIUS_REAR;
+
+    double pressure_pa = pressure_bar * 1e5;  // bar to Pa
+    return BRAKE_MU_PAD * pistonArea * pressure_pa * effectiveRadius;
+}
+
+// =========================
+// RLS Algorithm for Brake Slip Analysis
+// =========================
+
+static inline void updateRLS(RLSState& state, double omega_current, double dt, 
+                              double brakePressure, double Fz_wheel, double Reff, 
+                              double wheelInertia, bool isFront) {
+    if (!state.initialized) {
+        state.omega_prev = omega_current;
+        state.initialized = true;
+        return;  // Need at least two samples
+    }
+
+    if (dt <= 0 || dt > 0.1) {
+        return;  // Invalid time step
+    }
+
+    // Calculate brake torque
+    double T_brake = calcBrakeTorque(brakePressure, isFront);
+
+    // Wheel angular acceleration: alpha = (omega - omega_prev) / dt
+    double alpha = (omega_current - state.omega_prev) / dt;
+
+    // CRITICAL FIX: Use passed Fz_wheel directly (already computed from axle loads)
+    // Do NOT recompute or clamp here - trust the upstream calculation
+
+    // Regressor: X = Fz_wheel * Reff / IR
+    double X = (Fz_wheel * Reff) / wheelInertia;
+
+    // Measurement: y(n) = alpha + (T_brake / IR)
+    double y = alpha + (T_brake / wheelInertia);
+
+    // RLS update
+    // Prediction error: e = y - X*mu (using old mu for gain calculation)
+    double e = y - X * state.mu;
+
+    // Kalman gain: k = (P*X) / (1 + X^2*P)
+    double k = (state.P * X) / (1.0 + X * X * state.P);
+
+    // Update estimate: mu = mu + k*e
+    state.mu = state.mu + k * e;
+
+    // Update covariance: P = 10^8 * e_post^2
+    // CRITICAL: Use post-update error (after mu update) as per paper Eq. 13
+    double e_post = y - X * state.mu;
+    state.P = 1e8 * e_post * e_post;
+
+    // Clamp covariance to prevent numerical issues
+    state.P = max(RLS_MIN_P, min(RLS_MAX_P, state.P));
+
+    // Clamp mu to physically realistic range [0, 1.5]
+    state.mu = max(0.0, min(1.5, state.mu));
+
+    // Store current omega for next iteration
+    state.omega_prev = omega_current;
 }
 
 // =========================
@@ -720,6 +1150,13 @@ void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vec
                            int nSpeedBins, int nRelBins, const string& carName,
                            const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
                            const vector<double>& rawFx);
+void customBrakePlotMenu(const CarData& car);
+void generateCustomBrake2DPlot(const string& carName, const string& dataFile,
+                               const string& xChannel, const string& yChannel, 
+                               const string& colorChannel);
+void generateCustomBrake3DPlot(const string& carName, const string& dataFile,
+                               const string& xChannel, const string& yChannel,
+                               const string& zChannel, const string& colorChannel);
 
 string getCurrentTimestamp() {
     time_t now = time(0);
@@ -847,7 +1284,7 @@ bool loadCarData(const string& carName, CarData& car) {
 
     // Read RAW slip loaded radius data (NEW method: slip, Fx, speed, Fz)
     if (line == "[SlipLoadedRadiusRawData]" || (getline(file, line) && line == "[SlipLoadedRadiusRawData]")) {
-        while (getline(file, line) && !line.empty()) {
+        while (getline(file, line) && !line.empty() && line[0] != '[') {
             auto parts = parseCSVLine(line);
             if (parts.size() >= 4) {
                 car.slipRLSamples_slip.push_back(stod(parts[0]));
@@ -859,6 +1296,35 @@ bool loadCarData(const string& carName, CarData& car) {
                     car.slipRLSamples_ax.push_back(stod(parts[4]));
                 } else {
                     car.slipRLSamples_ax.push_back(0.0);  // unknown ax
+                }
+            }
+        }
+    }
+
+    // Read BRAKE SLIP data (per-wheel)
+    if (line == "[BrakeSlipRawData]" || (getline(file, line) && line == "[BrakeSlipRawData]")) {
+        // Initialize 4 empty vectors for each wheel
+        car.brakeSlipSamples_slip.resize(4);
+        car.brakeSlipSamples_mu.resize(4);
+        car.brakeSlipSamples_Fx.resize(4);
+        car.brakeSlipSamples_Fz.resize(4);
+        car.brakeSlipSamples_speed.resize(4);
+        car.brakeSlipSamples_pressure.resize(4);
+        car.brakeSlipSamples_wheelId.resize(4);
+
+        while (getline(file, line) && !line.empty()) {
+            auto parts = parseCSVLine(line);
+            // Format: wheelId,slip,mu,Fx,Fz,speed,pressure
+            if (parts.size() >= 7) {
+                int wheelId = stoi(parts[0]);
+                if (wheelId >= 0 && wheelId < 4) {
+                    car.brakeSlipSamples_slip[wheelId].push_back(stod(parts[1]));
+                    car.brakeSlipSamples_mu[wheelId].push_back(stod(parts[2]));
+                    car.brakeSlipSamples_Fx[wheelId].push_back(stod(parts[3]));
+                    car.brakeSlipSamples_Fz[wheelId].push_back(stod(parts[4]));
+                    car.brakeSlipSamples_speed[wheelId].push_back(stod(parts[5]));
+                    car.brakeSlipSamples_pressure[wheelId].push_back(stod(parts[6]));
+                    car.brakeSlipSamples_wheelId[wheelId].push_back(wheelId);
                 }
             }
         }
@@ -906,6 +1372,21 @@ bool saveCarData(const CarData& car) {
             file << "," << car.slipRLSamples_ax[i];
         }
         file << "\n";
+    }
+
+    // Save BRAKE SLIP data (per-wheel)
+    file << "[BrakeSlipRawData]\n";
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            // Format: wheelId,slip,mu,Fx,Fz,speed,pressure
+            file << wheelId << ","
+                << car.brakeSlipSamples_slip[wheelId][i] << ","
+                << car.brakeSlipSamples_mu[wheelId][i] << ","
+                << car.brakeSlipSamples_Fx[wheelId][i] << ","
+                << car.brakeSlipSamples_Fz[wheelId][i] << ","
+                << car.brakeSlipSamples_speed[wheelId][i] << ","
+                << car.brakeSlipSamples_pressure[wheelId][i] << "\n";
+        }
     }
 
     file.close();
@@ -1119,6 +1600,108 @@ static vector<int> interpolateVectorInt(const vector<double>& srcTimes, const ve
 }
 
 // =========================
+// GPS Delay Estimation (Cross-correlation)
+// =========================
+
+static double computeLagCorrelation(const vector<double>& ref, const vector<double>& target, int lag) {
+    if (ref.empty() || target.empty()) return -1e300;
+
+    double sumRef = 0.0, sumTarget = 0.0;
+    int count = 0;
+
+    for (int i = 0; i < (int)ref.size(); i++) {
+        int j = i + lag;
+        if (j < 0 || j >= (int)target.size()) continue;
+
+        double r = ref[i];
+        double t = target[j];
+
+        if (!isfinite(r) || !isfinite(t)) continue;
+        if (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH) continue;
+
+        sumRef += r;
+        sumTarget += t;
+        count++;
+    }
+
+    if (count < GPS_DELAY_MIN_SAMPLES) return -1e300;
+
+    double meanRef = sumRef / count;
+    double meanTarget = sumTarget / count;
+
+    double num = 0.0, denRef = 0.0, denTarget = 0.0;
+    for (int i = 0; i < (int)ref.size(); i++) {
+        int j = i + lag;
+        if (j < 0 || j >= (int)target.size()) continue;
+
+        double r = ref[i];
+        double t = target[j];
+
+        if (!isfinite(r) || !isfinite(t)) continue;
+        if (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH) continue;
+
+        double dr = r - meanRef;
+        double dt = t - meanTarget;
+        num += dr * dt;
+        denRef += dr * dr;
+        denTarget += dt * dt;
+    }
+
+    if (denRef <= 0.0 || denTarget <= 0.0) return -1e300;
+
+    return num / sqrt(denRef * denTarget);
+}
+
+static int estimateGpsDelaySamples(const vector<double>& wheelSpeed,
+                                   const vector<double>& gpsSpeed,
+                                   const vector<double>& ax_mps2,
+                                   double sampleRate) {
+    if (gpsSpeed.size() < GPS_DELAY_MIN_SAMPLES) return 0;
+
+    int maxLagSamples = (int)round(GPS_DELAY_MAX_SEC * sampleRate);
+    if (maxLagSamples <= 0) return 0;
+
+    double bestCorr = -1e300;
+    int bestLag = 0;
+
+    // Primary method: correlate with wheel speed
+    if (!wheelSpeed.empty() && wheelSpeed.size() == gpsSpeed.size()) {
+        for (int lag = -maxLagSamples; lag <= maxLagSamples; lag++) {
+            double corr = computeLagCorrelation(wheelSpeed, gpsSpeed, lag);
+            if (corr > bestCorr) {
+                bestCorr = corr;
+                bestLag = lag;
+            }
+        }
+    }
+    // Fallback: correlate GPS derivative with acceleration
+    else if (!ax_mps2.empty() && ax_mps2.size() == gpsSpeed.size()) {
+        // Compute GPS acceleration (derivative)
+        vector<double> gpsAccel(gpsSpeed.size(), 0.0);
+        for (size_t i = 1; i < gpsSpeed.size(); i++) {
+            double dv_mps = (gpsSpeed[i] - gpsSpeed[i - 1]) * KPH_TO_MPS;
+            gpsAccel[i] = dv_mps * sampleRate;
+        }
+
+        // Convert ax to km/h/s for comparison
+        vector<double> axKph(ax_mps2.size(), 0.0);
+        for (size_t i = 0; i < ax_mps2.size(); i++) {
+            axKph[i] = ax_mps2[i] * MPS_TO_KPH;
+        }
+
+        for (int lag = -maxLagSamples; lag <= maxLagSamples; lag++) {
+            double corr = computeLagCorrelation(axKph, gpsAccel, lag);
+            if (corr > bestCorr) {
+                bestCorr = corr;
+                bestLag = lag;
+            }
+        }
+    }
+
+    return bestLag;
+}
+
+// =========================
 // Sparse Data Channel Structure (NEW)
 // =========================
 
@@ -1263,6 +1846,524 @@ static vector<double> generateUniformTimeGrid(double tStart, double tEnd, double
         times.push_back(t);
     }
     return times;
+}
+
+// =========================
+// Export Brake Slip Analysis Data
+// =========================
+
+// Helper function to safely write a double to Python script (handles NaN)
+static inline void writePythonDouble(ofstream& py, double value) {
+    if (isfinite(value)) {
+        py << value;
+    } else {
+        py << "np.nan";
+    }
+}
+
+// Helper function to convert vector to numpy array string
+static string vectorToNumpyArray(const vector<double>& vec) {
+    ostringstream oss;
+    oss << "np.array([";
+    for (size_t i = 0; i < vec.size(); i++) {
+        if (isfinite(vec[i])) {
+            oss << vec[i];
+        } else {
+            oss << "np.nan";
+        }
+        if (i < vec.size() - 1) oss << ", ";
+    }
+    oss << "])";
+    return oss.str();
+}
+
+void exportBrakeSlipSamples(const CarData& car) {
+    ofstream out(OUT_BRAKE_SAMPLES_FILE);
+    if (!out.is_open()) {
+        cerr << "Failed to create brake samples file\n";
+        return;
+    }
+
+    out << "wheel_id,wheel_name,slip_ratio,mu_estimated,Fx_N,Fz_N,speed_kph,brake_pressure_bar\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    int totalSamples = 0;
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            out << wheelId << ","
+                << wheelNames[wheelId] << ","
+                << car.brakeSlipSamples_slip[wheelId][i] << ","
+                << car.brakeSlipSamples_mu[wheelId][i] << ","
+                << car.brakeSlipSamples_Fx[wheelId][i] << ","
+                << car.brakeSlipSamples_Fz[wheelId][i] << ","
+                << car.brakeSlipSamples_speed[wheelId][i] << ","
+                << car.brakeSlipSamples_pressure[wheelId][i] << "\n";
+            totalSamples++;
+        }
+    }
+
+    out.close();
+    cout << "[OK] Brake slip samples exported: " << OUT_BRAKE_SAMPLES_FILE 
+         << " (" << totalSamples << " samples)\n";
+}
+
+void exportBrakeSlipBins(const CarData& car) {
+    ofstream out(OUT_BRAKE_SLIP_BINS_FILE);
+    if (!out.is_open()) {
+        cerr << "Failed to create brake slip bins file\n";
+        return;
+    }
+
+    out << "wheel_id,wheel_name,slip_bin_center,mean_mu,std_mu,mean_Fx_N,std_Fx_N,count\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        // Bin mu by slip ratio
+        vector<BinStats> muStats = computeBinnedStats(
+            car.brakeSlipSamples_slip[wheelId],
+            car.brakeSlipSamples_mu[wheelId],
+            BRAKE_SLIP_MIN, BRAKE_SLIP_MAX, BRAKE_SLIP_BIN_W
+        );
+
+        // Bin Fx by slip ratio
+        vector<BinStats> fxStats = computeBinnedStats(
+            car.brakeSlipSamples_slip[wheelId],
+            car.brakeSlipSamples_Fx[wheelId],
+            BRAKE_SLIP_MIN, BRAKE_SLIP_MAX, BRAKE_SLIP_BIN_W
+        );
+
+        for (size_t i = 0; i < muStats.size(); i++) {
+            if (muStats[i].count > 0) {
+                out << wheelId << ","
+                    << wheelNames[wheelId] << ","
+                    << muStats[i].center << ","
+                    << muStats[i].mean << ","
+                    << muStats[i].stdDev << ","
+                    << fxStats[i].mean << ","
+                    << fxStats[i].stdDev << ","
+                    << muStats[i].count << "\n";
+            }
+        }
+    }
+
+    out.close();
+    cout << "[OK] Brake slip bins exported: " << OUT_BRAKE_SLIP_BINS_FILE << "\n";
+}
+
+// =========================
+// Brake Slip Plot: mu vs Slip Ratio (per wheel)
+// =========================
+
+void generateBrakeMuVsSlipPlot(const CarData& car) {
+    // Check if we have brake data
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "No brake slip data available for plotting.\n";
+        return;
+    }
+
+    string scriptName = "plot_brake_mu_vs_slip.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+
+    py << "# Wheel data\n";
+    py << "wheel_names = ['FL', 'FR', 'RL', 'RR']\n";
+    py << "wheel_colors = ['blue', 'green', 'red', 'orange']\n\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "# " << wheelNames[wheelId] << " wheel\n";
+        py << "slip_" << wheelNames[wheelId] << " = [";
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_slip[wheelId][i]);
+            if (i < car.brakeSlipSamples_slip[wheelId].size() - 1) py << ", ";
+        }
+        py << "]\n";
+
+        py << "mu_" << wheelNames[wheelId] << " = [";
+        for (size_t i = 0; i < car.brakeSlipSamples_mu[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_mu[wheelId][i]);
+            if (i < car.brakeSlipSamples_mu[wheelId].size() - 1) py << ", ";
+        }
+        py << "]\n\n";
+    }
+
+    py << "fig, ax = plt.subplots(figsize=(12, 8))\n\n";
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "if len(slip_" << wheelNames[wheelId] << ") > 0:\n";
+        py << "    ax.scatter(slip_" << wheelNames[wheelId] << ", mu_" << wheelNames[wheelId] 
+           << ", c=wheel_colors[" << wheelId << "], s=3, alpha=0.6, label=wheel_names[" 
+           << wheelId << "] + ' (' + str(len(slip_" << wheelNames[wheelId] << ")) + ' pts)', edgecolors='none')\n";
+    }
+
+    py << "\nax.set_xlabel('Brake Slip Ratio', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_ylabel('Friction Coefficient mu', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_title('Brake Slip Analysis: mu vs Slip Ratio - " << car.name << "', fontsize=14, fontweight='bold')\n";
+    py << "ax.grid(True, alpha=0.3)\n";
+    py << "ax.legend(fontsize=10)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_brake_mu_vs_slip.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_brake_mu_vs_slip.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    system(("python " + scriptName).c_str());
+}
+
+// =========================
+// NEW: Brake Slip Plot - mu vs Slip colored by Pressure
+// =========================
+void generateBrakeMuVsSlipColoredByPressure(const CarData& car) {
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "No brake slip data available for plotting.\n";
+        return;
+    }
+
+    string scriptName = "plot_brake_mu_vs_slip_pressure.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    py << "fig, axes = plt.subplots(2, 2, figsize=(16, 12))\n";
+    py << "axes = axes.flatten()\n\n";
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "# " << wheelNames[wheelId] << " wheel\n";
+        py << "slip_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_slip[wheelId][i]);
+            if (i < car.brakeSlipSamples_slip[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "mu_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_mu[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_mu[wheelId][i]);
+            if (i < car.brakeSlipSamples_mu[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "pressure_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_pressure[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_pressure[wheelId][i]);
+            if (i < car.brakeSlipSamples_pressure[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n\n";
+
+        py << "if len(slip_" << wheelNames[wheelId] << ") > 0:\n";
+        py << "    scatter = axes[" << wheelId << "].scatter(slip_" << wheelNames[wheelId] 
+           << ", mu_" << wheelNames[wheelId] << ", c=pressure_" << wheelNames[wheelId] 
+           << ", cmap='plasma', s=3, alpha=0.7, edgecolors='none')\n";
+        py << "    axes[" << wheelId << "].set_xlabel('Brake Slip Ratio', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_ylabel('Friction Coefficient mu', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_title('" << wheelNames[wheelId] 
+           << " (' + str(len(slip_" << wheelNames[wheelId] << ")) + ' pts)', fontsize=11, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].grid(True, alpha=0.3)\n";
+        py << "    cbar = plt.colorbar(scatter, ax=axes[" << wheelId << "])\n";
+        py << "    cbar.set_label('Brake Pressure [bar]', fontsize=9)\n\n";
+    }
+
+    py << "fig.suptitle('Brake mu vs Slip Ratio (colored by Pressure) - " << car.name 
+       << "', fontsize=14, fontweight='bold')\n";
+    py << "plt.tight_layout(rect=[0, 0, 1, 0.97])\n";
+    py << "plt.savefig('plot_brake_mu_vs_slip_pressure.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_brake_mu_vs_slip_pressure.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    system(("python " + scriptName).c_str());
+}
+
+// =========================
+// NEW: Brake Slip Plot - mu vs Slip colored by Speed
+// =========================
+void generateBrakeMuVsSlipColoredBySpeed(const CarData& car) {
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "No brake slip data available for plotting.\n";
+        return;
+    }
+
+    string scriptName = "plot_brake_mu_vs_slip_speed.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    py << "fig, axes = plt.subplots(2, 2, figsize=(16, 12))\n";
+    py << "axes = axes.flatten()\n\n";
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "# " << wheelNames[wheelId] << " wheel\n";
+        py << "slip_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_slip[wheelId][i]);
+            if (i < car.brakeSlipSamples_slip[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "mu_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_mu[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_mu[wheelId][i]);
+            if (i < car.brakeSlipSamples_mu[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "speed_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_speed[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_speed[wheelId][i]);
+            if (i < car.brakeSlipSamples_speed[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n\n";
+
+        py << "if len(slip_" << wheelNames[wheelId] << ") > 0:\n";
+        py << "    scatter = axes[" << wheelId << "].scatter(slip_" << wheelNames[wheelId] 
+           << ", mu_" << wheelNames[wheelId] << ", c=speed_" << wheelNames[wheelId] 
+           << ", cmap='viridis', s=3, alpha=0.7, edgecolors='none')\n";
+        py << "    axes[" << wheelId << "].set_xlabel('Brake Slip Ratio', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_ylabel('Friction Coefficient mu', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_title('" << wheelNames[wheelId] 
+           << " (' + str(len(slip_" << wheelNames[wheelId] << ")) + ' pts)', fontsize=11, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].grid(True, alpha=0.3)\n";
+        py << "    cbar = plt.colorbar(scatter, ax=axes[" << wheelId << "])\n";
+        py << "    cbar.set_label('Vehicle Speed [km/h]', fontsize=9)\n\n";
+    }
+
+    py << "fig.suptitle('Brake mu vs Slip Ratio (colored by Speed) - " << car.name 
+       << "', fontsize=14, fontweight='bold')\n";
+    py << "plt.tight_layout(rect=[0, 0, 1, 0.97])\n";
+    py << "plt.savefig('plot_brake_mu_vs_slip_speed.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_brake_mu_vs_slip_speed.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    system(("python " + scriptName).c_str());
+}
+
+// =========================
+// NEW: Brake Slip Plot - Slip vs Pressure
+// =========================
+void generateBrakeSlipVsPressure(const CarData& car) {
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "No brake slip data available for plotting.\n";
+        return;
+    }
+
+    string scriptName = "plot_brake_slip_vs_pressure.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    py << "fig, axes = plt.subplots(2, 2, figsize=(16, 12))\n";
+    py << "axes = axes.flatten()\n\n";
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "# " << wheelNames[wheelId] << " wheel\n";
+        py << "slip_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_slip[wheelId][i]);
+            if (i < car.brakeSlipSamples_slip[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "pressure_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_pressure[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_pressure[wheelId][i]);
+            if (i < car.brakeSlipSamples_pressure[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n";
+
+        py << "mu_" << wheelNames[wheelId] << " = np.array([";
+        for (size_t i = 0; i < car.brakeSlipSamples_mu[wheelId].size(); i++) {
+            writePythonDouble(py, car.brakeSlipSamples_mu[wheelId][i]);
+            if (i < car.brakeSlipSamples_mu[wheelId].size() - 1) py << ", ";
+        }
+        py << "])\n\n";
+
+        py << "if len(slip_" << wheelNames[wheelId] << ") > 0:\n";
+        py << "    scatter = axes[" << wheelId << "].scatter(pressure_" << wheelNames[wheelId] 
+           << ", slip_" << wheelNames[wheelId] << ", c=mu_" << wheelNames[wheelId] 
+           << ", cmap='coolwarm', s=3, alpha=0.7, edgecolors='none')\n";
+        py << "    axes[" << wheelId << "].set_xlabel('Brake Pressure [bar]', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_ylabel('Brake Slip Ratio', fontsize=10, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].set_title('" << wheelNames[wheelId] 
+           << " (' + str(len(slip_" << wheelNames[wheelId] << ")) + ' pts)', fontsize=11, fontweight='bold')\n";
+        py << "    axes[" << wheelId << "].grid(True, alpha=0.3)\n";
+        py << "    cbar = plt.colorbar(scatter, ax=axes[" << wheelId << "])\n";
+        py << "    cbar.set_label('Friction Coefficient mu', fontsize=9)\n\n";
+    }
+
+    py << "fig.suptitle('Brake Slip Ratio vs Pressure (colored by mu) - " << car.name 
+       << "', fontsize=14, fontweight='bold')\n";
+    py << "plt.tight_layout(rect=[0, 0, 1, 0.97])\n";
+    py << "plt.savefig('plot_brake_slip_vs_pressure.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_brake_slip_vs_pressure.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    system(("python " + scriptName).c_str());
+}
+
+// =========================
+// Brake Slip 3D Plot: Slip vs Fx vs Fz (per wheel)
+// =========================
+
+void generateBrakeSlipFxFzPlot(const CarData& car) {
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "No brake slip data available for plotting.\n";
+        return;
+    }
+
+    string scriptName = "plot_brake_slip_fx_fz_3d.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "from mpl_toolkits.mplot3d import Axes3D\n";
+    py << "import numpy as np\n\n";
+
+    py << "wheel_names = ['FL', 'FR', 'RL', 'RR']\n";
+    py << "wheel_colors = ['blue', 'green', 'red', 'orange']\n\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "# " << wheelNames[wheelId] << " wheel\n";
+        py << "slip_" << wheelNames[wheelId] << " = " << vectorToNumpyArray(car.brakeSlipSamples_slip[wheelId]) << "\n";
+        py << "fx_" << wheelNames[wheelId] << " = " << vectorToNumpyArray(car.brakeSlipSamples_Fx[wheelId]) << "\n";
+        py << "fz_" << wheelNames[wheelId] << " = " << vectorToNumpyArray(car.brakeSlipSamples_Fz[wheelId]) << "\n\n";
+    }
+
+    py << "fig = plt.figure(figsize=(14, 10))\n";
+    py << "ax = fig.add_subplot(111, projection='3d')\n\n";
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        if (car.brakeSlipSamples_slip[wheelId].empty()) continue;
+
+        py << "if len(slip_" << wheelNames[wheelId] << ") > 0:\n";
+        py << "    ax.scatter(slip_" << wheelNames[wheelId] << ", fx_" << wheelNames[wheelId] 
+           << ", fz_" << wheelNames[wheelId] << ", c=wheel_colors[" << wheelId 
+           << "], s=2, alpha=0.6, label=wheel_names[" << wheelId << "], edgecolors='none')\n";
+    }
+
+    py << "\nax.set_xlabel('Brake Slip Ratio', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_ylabel('Fx [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_zlabel('Fz [N]', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_title('Brake Slip: Slip vs Fx vs Fz - " << car.name << "', fontsize=14, fontweight='bold', pad=20)\n";
+    py << "ax.legend(fontsize=10)\n";
+    py << "ax.view_init(elev=25, azim=45)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_brake_slip_fx_fz_3d.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_brake_slip_fx_fz_3d.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "\n✓ Python script generated: " << scriptName << "\n";
+    system(("python " + scriptName).c_str());
 }
 
 // =========================
@@ -3521,26 +4622,34 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
                          int nSpeedBins, int nRelBins, int nRLBins, const CarData& car) {
     while (true) {
         cout << "\n-============================================================¬\n";
-        cout << "|          Interactive Fx vs Slip Plotter                   |\n";
+        cout << "|          Interactive Plotter                               |\n";
         cout << "|============================================================|\n";
-        cout << "|  PRESET PLOTS:                                             |\n";
-        cout << "|  1. Plot Fx vs Slip at specific speed (OLD method)       |\n";
-        cout << "|  2. Plot Fx vs Slip at specific speed (LOADED RADIUS)    |\n";
-        cout << "|  3. Generate 3D scatter plot (Fx, OLD method)             |\n";
+        cout << "|  ACCELERATION (WOT) PLOTS:                                 |\n";
+        cout << "|  1. Plot Fx vs Slip at specific speed (OLD method)        |\n";
+        cout << "|  2. Plot Fx vs Slip at specific speed (LOADED RADIUS)     |\n";
+        cout << "|  3. Generate 3D scatter plot (Fx, OLD method)              |\n";
         cout << "|  4. Generate 3D scatter plot (mu, OLD method)              |\n";
-        cout << "|  5. Generate 3D scatter plot (Fx, LOADED RADIUS)          |\n";
+        cout << "|  5. Generate 3D scatter plot (Fx, LOADED RADIUS)           |\n";
         cout << "|  6. Generate 3D scatter plot (mu, LOADED RADIUS)           |\n";
-        cout << "|  7. View coastdown data and fitted curve                  |\n";
-        cout << "|  8. 3D: Slip vs Fx vs Fz (LOADED RADIUS)                  |\n";
+        cout << "|  7. View coastdown data and fitted curve                   |\n";
+        cout << "|  8. 3D: Slip vs Fx vs Fz (LOADED RADIUS)                   |\n";
         cout << "|  9. 3D: Slip vs mu vs Fz (LOADED RADIUS)                   |\n";
-        cout << "|  10. 3D: Slip vs Fx vs ax (LOADED RADIUS)                 |\n";
+        cout << "|  10. 3D: Slip vs Fx vs ax (LOADED RADIUS)                  |\n";
         cout << "|  11. 3D: Slip vs mu vs ax (LOADED RADIUS)                  |\n";
-        cout << "|  12. 3D: Slip vs Speed vs Fz, color: Fx (LOADED RADIUS)   |\n";
-        cout << "|                                                           |\n";
-        cout << "|  CUSTOM PLOTS:                                             |\n";
-        cout << "|  13. ** Create custom 2D/3D plot **                        |\n";
-        cout << "|                                                           |\n";
-        cout << "|  0. Exit plotter                                           |\n";
+        cout << "|  12. 3D: Slip vs Speed vs Fz, color: Fx (LOADED RADIUS)    |\n";
+        cout << "|                                                            |\n";
+        cout << "|  BRAKING PLOTS:                                             |\n";
+        cout << "|  13. Brake: mu vs Slip Ratio (all wheels)                  |\n";
+        cout << "|  14. Brake: 3D Slip vs Fx vs Fz (all wheels)               |\n";
+        cout << "|  17. Brake: mu vs Slip colored by Pressure (NEW)           |\n";
+        cout << "|  18. Brake: mu vs Slip colored by Speed (NEW)              |\n";
+        cout << "|  19. Brake: Slip vs Pressure colored by mu (NEW)           |\n";
+        cout << "|                                                            |\n";
+        cout << "|  CUSTOM PLOTS:                                              |\n";
+        cout << "|  15. ** Create custom 2D/3D plot (WOT data) **             |\n";
+        cout << "|  16. ** Create custom 2D/3D plot (BRAKE data) **           |\n";
+        cout << "|                                                            |\n";
+        cout << "|  0. Exit plotter                                            |\n";
         cout << "L============================================================-\n";
         cout << "Choice: ";
         
@@ -3671,8 +4780,32 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
             }
         }
         else if (menuChoice == 13) {
-            // Custom plot creator
+            // Brake: mu vs Slip Ratio
+            generateBrakeMuVsSlipPlot(car);
+        }
+        else if (menuChoice == 14) {
+            // Brake: 3D Slip vs Fx vs Fz
+            generateBrakeSlipFxFzPlot(car);
+        }
+        else if (menuChoice == 15) {
+            // Custom plot creator (WOT data)
             customPlotMenu(car);
+        }
+        else if (menuChoice == 16) {
+            // Custom plot creator (BRAKE data)
+            customBrakePlotMenu(car);
+        }
+        else if (menuChoice == 17) {
+            // Brake: mu vs Slip colored by Pressure
+            generateBrakeMuVsSlipColoredByPressure(car);
+        }
+        else if (menuChoice == 18) {
+            // Brake: mu vs Slip colored by Speed
+            generateBrakeMuVsSlipColoredBySpeed(car);
+        }
+        else if (menuChoice == 19) {
+            // Brake: Slip vs Pressure colored by mu
+            generateBrakeSlipVsPressure(car);
         }
         else {
             cout << "Invalid choice.\n";
@@ -3681,6 +4814,316 @@ void interactivePlotMenu(const vector<vector<double>>& sumFx, const vector<vecto
         cout << "\nPress Enter to continue...";
         cin.ignore(10000, '\n');
         cin.get();
+    }
+}
+
+void customBrakePlotMenu(const CarData& car) {
+    // Check if brake data exists
+    bool hasData = false;
+    for (size_t i = 0; i < car.brakeSlipSamples_slip.size(); i++) {
+        if (!car.brakeSlipSamples_slip[i].empty()) {
+            hasData = true;
+            break;
+        }
+    }
+
+    if (!hasData) {
+        cout << "\nNo brake slip data available. Process files with brake analysis first.\n";
+        return;
+    }
+
+    // Export unified brake data for custom plotting
+    string brakeDataFile = "unified_brake_plot_data.csv";
+    ofstream csv(brakeDataFile);
+    if (!csv.is_open()) {
+        cerr << "Failed to create brake data file\n";
+        return;
+    }
+
+    csv << "wheel_id,wheel_name,slip_ratio,mu,Fx_N,Fz_N,speed_kph,brake_pressure_bar\n";
+
+    const char* wheelNames[] = {"FL", "FR", "RL", "RR"};
+    int totalSamples = 0;
+
+    for (size_t wheelId = 0; wheelId < car.brakeSlipSamples_slip.size(); wheelId++) {
+        for (size_t i = 0; i < car.brakeSlipSamples_slip[wheelId].size(); i++) {
+            csv << wheelId << ","
+                << wheelNames[wheelId] << ","
+                << car.brakeSlipSamples_slip[wheelId][i] << ","
+                << car.brakeSlipSamples_mu[wheelId][i] << ","
+                << car.brakeSlipSamples_Fx[wheelId][i] << ","
+                << car.brakeSlipSamples_Fz[wheelId][i] << ","
+                << car.brakeSlipSamples_speed[wheelId][i] << ","
+                << car.brakeSlipSamples_pressure[wheelId][i] << "\n";
+            totalSamples++;
+        }
+    }
+    csv.close();
+
+    cout << "\n[OK] Unified brake data exported: " << brakeDataFile << " (" << totalSamples << " samples)\n";
+
+    // Available channels for brake data
+    vector<DataChannel> channels;
+    channels.push_back(DataChannel("wheel_id", "", "Wheel identifier (0=FL,1=FR,2=RL,3=RR)"));
+    channels.push_back(DataChannel("slip_ratio", "-", "Brake slip ratio"));
+    channels.push_back(DataChannel("mu", "-", "Estimated friction coefficient"));
+    channels.push_back(DataChannel("Fx_N", "N", "Longitudinal force"));
+    channels.push_back(DataChannel("Fz_N", "N", "Vertical load"));
+    channels.push_back(DataChannel("speed_kph", "km/h", "Vehicle speed"));
+    channels.push_back(DataChannel("brake_pressure_bar", "bar", "Brake pressure"));
+
+    cout << "\n-====================================================================¬\n";
+    cout << "|                    Custom Brake Plot Creator                       |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  1. Create 2D plot                                                 |\n";
+    cout << "|  2. Create 3D plot                                                 |\n";
+    cout << "|  0. Back                                                           |\n";
+    cout << "L====================================================================-\n";
+    cout << "Choice: ";
+
+    int plotType;
+    cin >> plotType;
+    cin.ignore();
+
+    if (plotType == 0) return;
+
+    // Display available channels
+    cout << "\n=== Available Brake Data Channels ===\n";
+    for (size_t i = 0; i < channels.size(); i++) {
+        cout << (i + 1) << ". " << channels[i].name 
+             << " [" << channels[i].unit << "] - " << channels[i].description << "\n";
+    }
+
+    if (plotType == 1) {
+        // 2D plot
+        cout << "\nSelect X-axis channel (1-" << channels.size() << "): ";
+        int xIdx;
+        cin >> xIdx;
+        cin.ignore();
+
+        if (xIdx < 1 || xIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+
+        cout << "Select Y-axis channel (1-" << channels.size() << "): ";
+        int yIdx;
+        cin >> yIdx;
+        cin.ignore();
+
+        if (yIdx < 1 || yIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+
+        cout << "Select color channel (0 for none, 1-" << channels.size() << "): ";
+        int cIdx;
+        cin >> cIdx;
+        cin.ignore();
+
+        string colorChan = "";
+        if (cIdx > 0 && cIdx <= (int)channels.size()) {
+            colorChan = channels[cIdx - 1].name;
+        }
+
+        generateCustomBrake2DPlot(car.name, brakeDataFile, channels[xIdx - 1].name, 
+                                  channels[yIdx - 1].name, colorChan);
+
+    } else if (plotType == 2) {
+        // 3D plot
+        cout << "\nSelect X-axis channel (1-" << channels.size() << "): ";
+        int xIdx;
+        cin >> xIdx;
+        cin.ignore();
+
+        if (xIdx < 1 || xIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+
+        cout << "Select Y-axis channel (1-" << channels.size() << "): ";
+        int yIdx;
+        cin >> yIdx;
+        cin.ignore();
+
+        if (yIdx < 1 || yIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+
+        cout << "Select Z-axis channel (1-" << channels.size() << "): ";
+        int zIdx;
+        cin >> zIdx;
+        cin.ignore();
+
+        if (zIdx < 1 || zIdx > (int)channels.size()) {
+            cout << "Invalid selection\n";
+            return;
+        }
+
+        cout << "Select color channel (0 for Z-axis, 1-" << channels.size() << "): ";
+        int cIdx;
+        cin >> cIdx;
+        cin.ignore();
+
+        string colorChan = "";
+        if (cIdx > 0 && cIdx <= (int)channels.size()) {
+            colorChan = channels[cIdx - 1].name;
+        }
+
+        generateCustomBrake3DPlot(car.name, brakeDataFile, channels[xIdx - 1].name, 
+                                  channels[yIdx - 1].name, channels[zIdx - 1].name, colorChan);
+    }
+}
+
+void generateCustomBrake2DPlot(const string& carName, const string& dataFile,
+                               const string& xChannel, const string& yChannel, 
+                               const string& colorChannel = "") {
+    cout << "\nGenerating custom brake 2D plot: " << yChannel << " vs " << xChannel;
+    if (!colorChannel.empty()) {
+        cout << " (color: " << colorChannel << ")";
+    }
+    cout << "\n";
+
+    string scriptName = "plot_custom_brake_2d.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "import numpy as np\n\n";
+
+    py << "# Load brake data\n";
+    py << "df = pd.read_csv('" << dataFile << "')\n";
+    py << "print(f'Loaded {len(df)} brake data points')\n\n";
+
+    py << "# Extract channels\n";
+    py << "x = df['" << xChannel << "'].values\n";
+    py << "y = df['" << yChannel << "'].values\n";
+
+    if (!colorChannel.empty()) {
+        py << "c = df['" << colorChannel << "'].values\n";
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(c)\n";
+    } else {
+        py << "mask = np.isfinite(x) & np.isfinite(y)\n";
+    }
+
+    py << "x, y = x[mask], y[mask]\n";
+    if (!colorChannel.empty()) {
+        py << "c = c[mask]\n";
+    }
+    py << "print(f'{mask.sum()} valid points')\n\n";
+
+    py << "# Create plot\n";
+    py << "fig, ax = plt.subplots(figsize=(12, 8))\n";
+
+    if (!colorChannel.empty()) {
+        py << "scatter = ax.scatter(x, y, c=c, cmap='viridis', s=3, alpha=0.6, edgecolors='none')\n";
+        py << "fig.colorbar(scatter, ax=ax, label='" << colorChannel << "')\n";
+    } else {
+        py << "ax.scatter(x, y, c='blue', s=3, alpha=0.6, edgecolors='none')\n";
+    }
+
+    py << "ax.set_xlabel('" << xChannel << "', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_ylabel('" << yChannel << "', fontsize=12, fontweight='bold')\n";
+    py << "ax.set_title('Custom Brake Plot: " << yChannel << " vs " << xChannel << " - " << carName << "', ";
+    py << "fontsize=14, fontweight='bold')\n";
+    py << "ax.grid(True, alpha=0.3)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_custom_brake_2d.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_custom_brake_2d.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "✓ Python script generated: " << scriptName << "\n";
+
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "Run manually: python " << scriptName << "\n";
+    }
+}
+
+void generateCustomBrake3DPlot(const string& carName, const string& dataFile,
+                               const string& xChannel, const string& yChannel,
+                               const string& zChannel, const string& colorChannel = "") {
+    cout << "\nGenerating custom brake 3D plot: " << xChannel << " vs " << yChannel << " vs " << zChannel;
+    if (!colorChannel.empty()) {
+        cout << " (color: " << colorChannel << ")";
+    }
+    cout << "\n";
+
+    string scriptName = "plot_custom_brake_3d.py";
+    ofstream py(scriptName);
+
+    if (!py.is_open()) {
+        cerr << "Failed to create Python script\n";
+        return;
+    }
+
+    py << "#!/usr/bin/env python3\n";
+    py << "import pandas as pd\n";
+    py << "import matplotlib.pyplot as plt\n";
+    py << "from mpl_toolkits.mplot3d import Axes3D\n";
+    py << "import numpy as np\n\n";
+
+    py << "# Load brake data\n";
+    py << "df = pd.read_csv('" << dataFile << "')\n";
+    py << "print(f'Loaded {len(df)} brake data points')\n\n";
+
+    py << "# Extract channels\n";
+    py << "x = df['" << xChannel << "'].values\n";
+    py << "y = df['" << yChannel << "'].values\n";
+    py << "z = df['" << zChannel << "'].values\n";
+
+    if (!colorChannel.empty()) {
+        py << "c = df['" << colorChannel << "'].values\n";
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & np.isfinite(c)\n";
+    } else {
+        py << "mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)\n";
+        py << "c = z  # Color by z-axis if no color channel specified\n";
+    }
+
+    py << "x, y, z = x[mask], y[mask], z[mask]\n";
+    py << "c = c[mask]\n";
+    py << "print(f'{mask.sum()} valid points')\n\n";
+
+    py << "# Create 3D plot\n";
+    py << "fig = plt.figure(figsize=(14, 10))\n";
+    py << "ax = fig.add_subplot(111, projection='3d')\n\n";
+
+    py << "scatter = ax.scatter(x, y, z, c=c, cmap='viridis', s=2, alpha=0.6, edgecolors='none')\n";
+    py << "fig.colorbar(scatter, ax=ax, shrink=0.5, aspect=5, label='" 
+       << (colorChannel.empty() ? zChannel : colorChannel) << "')\n\n";
+
+    py << "ax.set_xlabel('" << xChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_ylabel('" << yChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_zlabel('" << zChannel << "', fontsize=12, fontweight='bold', labelpad=10)\n";
+    py << "ax.set_title('Custom Brake 3D Plot - " << carName << "', fontsize=14, fontweight='bold', pad=20)\n";
+    py << "ax.view_init(elev=25, azim=45)\n";
+    py << "plt.tight_layout()\n";
+    py << "plt.savefig('plot_custom_brake_3d.png', dpi=300, bbox_inches='tight')\n";
+    py << "print('Plot saved as: plot_custom_brake_3d.png')\n";
+    py << "plt.show()\n";
+
+    py.close();
+
+    cout << "✓ Python script generated: " << scriptName << "\n";
+
+    string pythonCmd = "python " + scriptName;
+    int result = system(pythonCmd.c_str());
+
+    if (result != 0) {
+        cout << "\nNote: Could not auto-execute Python script.\n";
+        cout << "Run manually: python " << scriptName << "\n";
     }
 }
 
@@ -4025,10 +5468,11 @@ CarData currentCar;
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
         vector<double> lastGearChangeTime;
+        vector<double> brake_front, brake_rear;  // Brake pressure channels (bar)
         bool hasWheelSpeeds;
         bool hasGear, hasRPM, hasGearChangeTime;
         int validSamples;
-        
+
         // Gear shift state tracking for auto mode
         GearShiftState wotShiftState;
         GearShiftState coastShiftState;
@@ -4163,7 +5607,7 @@ CarData currentCar;
                 auto toKph = [](double s) -> double {
                     return SPEED_INPUT_IS_KPH ? s : s * MPS_TO_KPH;
                 };
-                
+
                 if (cFL >= 0 && cFL < (int)row.size() && toDouble(row[cFL], tmp)) {
                     sparseFL.addSample(tsec, toKph(tmp));
                 }
@@ -4176,10 +5620,16 @@ CarData currentCar;
                 if (cRR >= 0 && cRR < (int)row.size() && toDouble(row[cRR], tmp)) {
                     sparseRR.addSample(tsec, toKph(tmp));
                 }
-            } else if (hasGPSSpeed) {
-                if (cGPSSpeed >= 0 && cGPSSpeed < (int)row.size() && toDouble(row[cGPSSpeed], tmp)) {
-                    sparseGpsSpeed.addSample(tsec, tmp);
-                }
+            }
+
+            // CRITICAL: ALWAYS read GPS speed if available
+            // GPS speed is interpolated to uniform grid like all other channels
+            // Usage:
+            //   - BRAKE SLIP: GPS speed is REQUIRED as reference velocity for ALL wheels (including fronts)
+            //                 Using driven wheel speeds as reference would contaminate brake slip measurements
+            //   - WOT SLIP:   GPS speed is ONLY used as fallback when front wheel speeds unavailable
+            if (hasGPSSpeed && cGPSSpeed >= 0 && cGPSSpeed < (int)row.size() && toDouble(row[cGPSSpeed], tmp)) {
+                sparseGpsSpeed.addSample(tsec, tmp);
             }
             
             if (hasGear && cGear >= 0 && cGear < (int)row.size() && toDouble(row[cGear], tmp)) {
@@ -4216,15 +5666,15 @@ CarData currentCar;
         in.close();
 
         // =========================
-        // Interpolate sparse channels to uniform time grid
+        // Auto-detect and correct GPS delay BEFORE interpolation
         // =========================
-        
+
         if (tMax <= tMin) {
             cerr << "Invalid time range in " << selectedFile << "\n";
             if (!processAllFiles) return 1;
             continue;
         }
-        
+
         // Determine sample rate
         double sampleRate = INTERPOLATION_SAMPLE_RATE_HZ;
         if (AUTO_DETECT_SAMPLE_RATE && !sparseAx.empty() && sparseAx.times.size() > 1) {
@@ -4240,6 +5690,66 @@ CarData currentCar;
                 sampleRate = 1.0 / medianDt;
             }
         }
+
+        // GPS delay auto-sync: estimate delay and shift timestamps
+        if (ENABLE_GPS_DELAY_AUTO_SYNC && hasGPSSpeed && !sparseGpsSpeed.empty() && sparseGpsSpeed.times.size() >= GPS_DELAY_MIN_SAMPLES) {
+            cout << "\n=== GPS Delay Auto-Sync ===\n";
+            cout << "Analyzing GPS delay for: " << selectedFile << "\n";
+
+            // Build reference signals at uniform intervals for correlation
+            vector<double> testTimeGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+
+            // Interpolate signals to uniform grid for correlation
+            vector<double> wheelRef, axRef, gpsTest;
+
+            if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+                // Primary: use front wheel speed as reference
+                vector<double> fl = interpolateSparseChannel(sparseFL, testTimeGrid, 0.0);
+                vector<double> fr = interpolateSparseChannel(sparseFR, testTimeGrid, 0.0);
+                wheelRef.resize(testTimeGrid.size());
+                for (size_t i = 0; i < testTimeGrid.size(); i++) {
+                    wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+                }
+            }
+
+            if (!sparseAx.empty()) {
+                axRef = interpolateSparseChannel(sparseAx, testTimeGrid, 0.0);
+            }
+
+            gpsTest = interpolateSparseChannel(sparseGpsSpeed, testTimeGrid, 0.0);
+
+            // Estimate delay
+            int delaySamples = estimateGpsDelaySamples(wheelRef, gpsTest, axRef, sampleRate);
+            double delaySeconds = delaySamples / sampleRate;
+
+            cout << "Detected GPS delay: " << fixed << setprecision(3) << delaySeconds << " s (" 
+                 << delaySamples << " samples @ " << setprecision(1) << sampleRate << " Hz)\n";
+
+            if (fabs(delaySeconds) >= 0.01) {  // Only apply if significant (>10ms)
+                // Shift GPS timestamps to compensate for delay
+                // Positive delay means GPS is lagging -> shift timestamps BACK (subtract delay)
+                for (size_t i = 0; i < sparseGpsSpeed.times.size(); i++) {
+                    sparseGpsSpeed.times[i] -= delaySeconds;
+                }
+
+                cout << "[OK] GPS timestamps shifted by " << setprecision(3) << -delaySeconds 
+                     << " s to compensate\n";
+
+                // Update time bounds if GPS data extends beyond previous range
+                if (!sparseGpsSpeed.times.empty()) {
+                    tMin = min(tMin, sparseGpsSpeed.times.front());
+                    tMax = max(tMax, sparseGpsSpeed.times.back());
+                }
+            } else {
+                cout << "[OK] GPS delay negligible, no correction needed\n";
+            }
+
+            cout << "\n";
+        }
+
+        // =========================
+        // Interpolate sparse channels to uniform time grid
+        // =========================
         
         // Generate uniform time grid
         vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRate);
@@ -4257,32 +5767,38 @@ CarData currentCar;
         fd.hasGear = hasGear;
         fd.hasRPM = hasRPM;
         fd.hasGearChangeTime = hasGearChangeTime;
-        
+
         fd.t_s = uniformTime;
         fd.ax_mps2 = interpolateSparseChannel(sparseAx, uniformTime, 0.0);
         fd.tps = interpolateSparseChannel(sparseTps, uniformTime, 0.0);
-        
+
+        // CRITICAL: GPS speed is ALWAYS interpolated to uniform grid
+        // This ensures it's available as a proper time-aligned channel like wheel speeds
+        fd.gps_speed_kph = interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0);
+
         if (hasWheelSpeeds) {
+            // Interpolate all wheel speeds to uniform grid
             fd.wfl_kph = interpolateSparseChannel(sparseFL, uniformTime, 0.0);
             fd.wfr_kph = interpolateSparseChannel(sparseFR, uniformTime, 0.0);
             fd.wrl_kph = interpolateSparseChannel(sparseRL, uniformTime, 0.0);
             fd.wrr_kph = interpolateSparseChannel(sparseRR, uniformTime, 0.0);
-            fd.gps_speed_kph = vector<double>(uniformTime.size(), 0.0);
+            // GPS speed already interpolated above (needed for brake slip on driven wheels)
         } else {
+            // No wheel speeds available - fill with zeros
+            // GPS speed will be primary velocity source
             fd.wfl_kph = vector<double>(uniformTime.size(), 0.0);
             fd.wfr_kph = vector<double>(uniformTime.size(), 0.0);
             fd.wrl_kph = vector<double>(uniformTime.size(), 0.0);
             fd.wrr_kph = vector<double>(uniformTime.size(), 0.0);
-            fd.gps_speed_kph = interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0);
         }
         
         fd.gear = interpolateSparseChannelInt(sparseGear, uniformTime, 0);
         fd.rpm = interpolateSparseChannel(sparseRpm, uniformTime, 0.0);
         
         // Interpolate brake signals (bar)
-        vector<double> brake_front = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
-        vector<double> brake_rear = interpolateSparseChannel(sparseBrakeRear, uniformTime, 0.0);
-        
+        fd.brake_front = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
+        fd.brake_rear = interpolateSparseChannel(sparseBrakeRear, uniformTime, 0.0);
+
         // Interpolate yaw/gyro signals
         vector<double> gyro_z_deg = interpolateSparseChannel(sparseGyroZ, uniformTime, 0.0);  // deg/s
         vector<double> yaw_front_rad = interpolateSparseChannel(sparseYawFront, uniformTime, 0.0);  // rad/s
@@ -4358,8 +5874,8 @@ CarData currentCar;
             if (v_kph < COAST_MIN_SPEED) continue;
             
             // Check brake and yaw validity with all available sensors
-            double brakeFrontVal = (i < brake_front.size()) ? brake_front[i] : 0.0;
-            double brakeRearVal = (i < brake_rear.size()) ? brake_rear[i] : 0.0;
+            double brakeFrontVal = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
+            double brakeRearVal = (i < fd.brake_rear.size()) ? fd.brake_rear[i] : 0.0;
             double gyroZVal = (i < gyro_z_deg.size()) ? gyro_z_deg[i] : 0.0;
             double yawFrontVal = (i < yaw_front_rad.size()) ? yaw_front_rad[i] : 0.0;
             double yawRearVal = (i < yaw_rear_rad.size()) ? yaw_rear_rad[i] : 0.0;
@@ -4638,6 +6154,18 @@ CarData currentCar;
             };
             vector<PotentialSample> potentialSamples;
 
+            // Initialize brake event states (one per wheel) with event segmentation
+            BrakeEventState eventFL, eventFR, eventRL, eventRR;
+
+            // Initialize reference speed filter
+            ReferenceSpeedFilter refSpeedFilter;
+
+            // Temporary brake data storage (per-wheel) - accumulates samples from valid events only
+            vector<double> brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, brakeSpeedFL, brakePressureFL;
+            vector<double> brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, brakeSpeedFR, brakePressureFR;
+            vector<double> brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, brakeSpeedRL, brakePressureRL;
+            vector<double> brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, brakeSpeedRR, brakePressureRR;
+
             for (size_t i = 0; i < fd.t_s.size(); i++) {
                 double ax = fd.ax_mps2[i];
                 double v = 0, vF = 0, vR = 0;
@@ -4648,20 +6176,21 @@ CarData currentCar;
                     // Use original wheel speeds directly (km/h)
                     vF = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);  // front axle mean
                     vR = 0.5 * (fd.wrl_kph[i] + fd.wrr_kph[i]);  // rear axle mean
-                    
+
                     // Vehicle speed for aero = front wheels (non-driven)
                     v = vF;
-                    
+
                     // OLD METHOD: Slip ratio = (v_rear / v_front) - 1
                     if (vF > EPS_SPEED_KPH) {
                         slipRel = (vR / vF) - 1.0;
                     }
-                    
+
                 } else {
+                    // Fallback: use GPS speed when wheel speeds not available
+                    // Note: Slip ratio calculation impossible without individual wheel speeds
                     v = fd.gps_speed_kph[i];
                     vF = v;
                     vR = v;
-                    // No slip calculation possible without wheel speeds
                 }
 
                 // Calculate load transfer with downforce (used for both slip methods and Fx calculation)
@@ -4760,8 +6289,7 @@ CarData currentCar;
                                 // Add to 2D grid - OLD method
                                 double v = releasedSample.speed;
                                 double s = releasedSample.slipRel;
-                                if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN &&
-                                    s >= SLIP_REL_MIN && s < SLIP_REL_MAX) {
+                                if (v >= SPEED_MIN_BIN && v < SPEED_MAX_BIN && s >= SLIP_REL_MIN && s < SLIP_REL_MAX) {
                                     int vb = (int)floor((v - SPEED_MIN_BIN) / SPEED_BIN_W);
                                     int sb = (int)floor((s - SLIP_REL_MIN) / SLIP_REL_BIN_W);
                                     if (vb >= 0 && vb < nSpeedBins && sb >= 0 && sb < nRelBins) {
@@ -4850,12 +6378,197 @@ CarData currentCar;
                         }
                     }
                 }
+
+                // =========================
+                // BRAKE SLIP ANALYSIS (per wheel with event segmentation and state machine)
+                // =========================
+                // CRITICAL: Uses filtered reference speed from GPS + wheel + integrated ax
+
+                if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds && i > 0) {
+                    double dt = fd.t_s[i] - fd.t_s[i-1];
+
+                    // Get brake pressures
+                    double brakeFrontPress = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
+                    double brakeRearPress = (i < fd.brake_rear.size()) ? fd.brake_rear[i] : 0.0;
+
+                    // Get GPS speed for reference filter
+                    double vGPS = (i < fd.gps_speed_kph.size()) ? fd.gps_speed_kph[i] : 0.0;
+
+                    // CRITICAL FIX: Compute omega from NOMINAL radius (not loaded radius)
+                    // This prevents corrupting dω/dt with radius changes
+                    double vFL = fd.wfl_kph[i];
+                    double vFR = fd.wfr_kph[i];
+                    double vRL = fd.wrl_kph[i];
+                    double vRR = fd.wrr_kph[i];
+
+                    // Compute angular velocities from nominal radius
+                    double omegaFL = (vFL * KPH_TO_MPS) / R_NOMINAL_M;
+                    double omegaFR = (vFR * KPH_TO_MPS) / R_NOMINAL_M;
+                    double omegaRL = (vRL * KPH_TO_MPS) / R_NOMINAL_M;
+                    double omegaRR = (vRR * KPH_TO_MPS) / R_NOMINAL_M;
+
+                    // Compute slip ratios for filter (to detect locked wheels)
+                    double vRef_mps = vGPS * KPH_TO_MPS;
+                    double slipFL_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFL * R_NOMINAL_M) / vRef_mps) : 0.0;
+                    double slipFR_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFR * R_NOMINAL_M) / vRef_mps) : 0.0;
+
+                    // Update reference speed filter (blends GPS, wheel, integrated accel)
+                    double vRef_filtered = refSpeedFilter.update(vGPS, ax, dt, 
+                                                                  vFL, vFR, 
+                                                                  slipFL_prelim, slipFR_prelim);
+
+                    // Detect braking condition using state machine logic
+                    // Maximum of front/rear pressure for event detection
+                    double maxPressure = max(brakeFrontPress, brakeRearPress);
+
+                    bool isBraking = (maxPressure > BRAKE_PRESSURE_ON_THRESHOLD) &&
+                                     (vGPS >= BRAKE_STATE_MIN_SPEED) &&
+                                     (ax < BRAKE_MIN_DECEL);
+
+                    // fzF, fzR, rf, rr already calculated above for WOT
+                    // CRITICAL FIX: Use these consistent axle loads for ALL brake calculations
+
+                    // Per-wheel vertical loads (assume 50/50 split left/right)
+                    double fzFL_wheel = fzF * 0.5;
+                    double fzFR_wheel = fzF * 0.5;
+                    double fzRL_wheel = fzR * 0.5;
+                    double fzRR_wheel = fzR * 0.5;
+
+                    // Calculate effective radii per wheel (for model, NOT for omega)
+                    double rFL = calcEffectiveRadius(fzFL_wheel);
+                    double rFR = calcEffectiveRadius(fzFR_wheel);
+                    double rRL = calcEffectiveRadius(fzRL_wheel);
+                    double rRR = calcEffectiveRadius(fzRR_wheel);
+
+                    // Process each wheel with state machine
+
+                    // FL (Front Left)
+                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                        // Update state machine
+                        if (!eventFL.wasBraking) {
+                            eventFL.startNewEvent(fd.t_s[i], brakeFrontPress);
+                        } else {
+                            eventFL.updateStateMachine(brakeFrontPress, dt);
+                        }
+
+                        // CRITICAL FIX: Pass consistent Fz_wheel (do NOT recompute inside updateRLS)
+                        updateRLS(eventFL.rls, omegaFL, dt, brakeFrontPress, fzFL_wheel, rFL, 
+                                  WHEEL_INERTIA_FRONT, true);
+
+                        if (eventFL.rls.initialized) {
+                            // Use filtered reference speed for slip calculation
+                            double slipFL = 1.0 - (omegaFL * R_NOMINAL_M) / vRef_filtered;
+                            double fxFL = eventFL.rls.mu * fzFL_wheel;
+
+                            // Add to event buffer
+                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vGPS, brakeFrontPress);
+                        }
+                    } else if (eventFL.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        // End event
+                        eventFL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                        brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, 
+                                        brakeSpeedFL, brakePressureFL);
+                    }
+
+                    // FR (Front Right)
+                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                        if (!eventFR.wasBraking) {
+                            eventFR.startNewEvent(fd.t_s[i], brakeFrontPress);
+                        } else {
+                            eventFR.updateStateMachine(brakeFrontPress, dt);
+                        }
+
+                        updateRLS(eventFR.rls, omegaFR, dt, brakeFrontPress, fzFR_wheel, rFR, 
+                                  WHEEL_INERTIA_FRONT, true);
+
+                        if (eventFR.rls.initialized) {
+                            double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRef_filtered;
+                            double fxFR = eventFR.rls.mu * fzFR_wheel;
+
+                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vGPS, brakeFrontPress);
+                        }
+                    } else if (eventFR.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                        brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, 
+                                        brakeSpeedFR, brakePressureFR);
+                    }
+
+                    // RL (Rear Left)
+                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                        if (!eventRL.wasBraking) {
+                            eventRL.startNewEvent(fd.t_s[i], brakeRearPress);
+                        } else {
+                            eventRL.updateStateMachine(brakeRearPress, dt);
+                        }
+
+                        updateRLS(eventRL.rls, omegaRL, dt, brakeRearPress, fzRL_wheel, rRL, 
+                                  WHEEL_INERTIA_REAR, false);
+
+                        if (eventRL.rls.initialized) {
+                            double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRef_filtered;
+                            double fxRL = eventRL.rls.mu * fzRL_wheel;
+
+                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vGPS, brakeRearPress);
+                        }
+                    } else if (eventRL.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                        brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, 
+                                        brakeSpeedRL, brakePressureRL);
+                    }
+
+                    // RR (Rear Right)
+                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                        if (!eventRR.wasBraking) {
+                            eventRR.startNewEvent(fd.t_s[i], brakeRearPress);
+                        } else {
+                            eventRR.updateStateMachine(brakeRearPress, dt);
+                        }
+
+                        updateRLS(eventRR.rls, omegaRR, dt, brakeRearPress, fzRR_wheel, rRR, 
+                                  WHEEL_INERTIA_REAR, false);
+
+                        if (eventRR.rls.initialized) {
+                            double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRef_filtered;
+                            double fxRR = eventRR.rls.mu * fzRR_wheel;
+
+                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vGPS, brakeRearPress);
+                        }
+                    } else if (eventRR.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        eventRR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                        brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, 
+                                        brakeSpeedRR, brakePressureRR);
+                    }
+                }
             }
-            
-            // Flush remaining buffered samples (at end of file)
-            if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && fd.hasGearChangeTime) {
-                vector<size_t> remaining = wotGearFilter.flushRemaining();
-                for (size_t idx : remaining) {
+
+            // End of file - flush any remaining brake events
+            if (ENABLE_BRAKE_SLIP_ANALYSIS) {
+                if (eventFL.wasBraking) {
+                    eventFL.endEvent(fd.t_s.back() + 1.0, MIN_BRAKE_EVENT_DURATION,
+                                    brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, 
+                                    brakeSpeedFL, brakePressureFL);
+                }
+                if (eventFR.wasBraking) {
+                    eventFR.endEvent(fd.t_s.back() + 1.0, MIN_BRAKE_EVENT_DURATION,
+                                    brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, 
+                                    brakeSpeedFR, brakePressureFR);
+                }
+                if (eventRL.wasBraking) {
+                    eventRL.endEvent(fd.t_s.back() + 1.0, MIN_BRAKE_EVENT_DURATION,
+                                    brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, 
+                                    brakeSpeedRL, brakePressureRL);
+                }
+                if (eventRR.wasBraking) {
+                    eventRR.endEvent(fd.t_s.back() + 1.0, MIN_BRAKE_EVENT_DURATION,
+                                    brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, 
+                                    brakeSpeedRR, brakePressureRR);
+                }
+            }
+
+                                    // Flush remaining buffered samples (at end of file)
+                                    if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && fd.hasGearChangeTime) {
+                                        vector<size_t> remaining = wotGearFilter.flushRemaining();
+                                        for (size_t idx : remaining) {
                     const auto& sample = potentialSamples[idx];
                     
                     // OLD method
@@ -4907,15 +6620,95 @@ CarData currentCar;
 
     // Merge into car data - OLD method
     mergeSlipData(currentCar, fileWotSlipRel, fileWotFx, fileWotSpeed, fileWotFz);
-    
+
     // Merge into car data - NEW loaded radius method
     // Each method now has its own properly aligned arrays, no alignment needed
     mergeSlipRLData(currentCar, fileWotSlipRL, fileWotFxRL, fileWotSpeedRL, fileWotFzRL, fileWotAxRL);
 
+    // Merge brake slip data into car data (per-wheel)
+    if (ENABLE_BRAKE_SLIP_ANALYSIS) {
+        // Initialize brake data structures if needed
+        if (currentCar.brakeSlipSamples_slip.empty()) {
+            currentCar.brakeSlipSamples_slip.resize(4);
+            currentCar.brakeSlipSamples_mu.resize(4);
+            currentCar.brakeSlipSamples_Fx.resize(4);
+            currentCar.brakeSlipSamples_Fz.resize(4);
+            currentCar.brakeSlipSamples_speed.resize(4);
+            currentCar.brakeSlipSamples_pressure.resize(4);
+            currentCar.brakeSlipSamples_wheelId.resize(4);
+        }
+
+        // Merge FL (wheel 0)
+        currentCar.brakeSlipSamples_slip[0].insert(currentCar.brakeSlipSamples_slip[0].end(),
+                                                   brakeSlipFL.begin(), brakeSlipFL.end());
+        currentCar.brakeSlipSamples_mu[0].insert(currentCar.brakeSlipSamples_mu[0].end(),
+                                                 brakeMuFL.begin(), brakeMuFL.end());
+        currentCar.brakeSlipSamples_Fx[0].insert(currentCar.brakeSlipSamples_Fx[0].end(),
+                                                 brakeFxFL.begin(), brakeFxFL.end());
+        currentCar.brakeSlipSamples_Fz[0].insert(currentCar.brakeSlipSamples_Fz[0].end(),
+                                                 brakeFzFL.begin(), brakeFzFL.end());
+        currentCar.brakeSlipSamples_speed[0].insert(currentCar.brakeSlipSamples_speed[0].end(),
+                                                    brakeSpeedFL.begin(), brakeSpeedFL.end());
+        currentCar.brakeSlipSamples_pressure[0].insert(currentCar.brakeSlipSamples_pressure[0].end(),
+                                                       brakePressureFL.begin(), brakePressureFL.end());
+
+        // Merge FR (wheel 1)
+        currentCar.brakeSlipSamples_slip[1].insert(currentCar.brakeSlipSamples_slip[1].end(),
+                                                   brakeSlipFR.begin(), brakeSlipFR.end());
+        currentCar.brakeSlipSamples_mu[1].insert(currentCar.brakeSlipSamples_mu[1].end(),
+                                                 brakeMuFR.begin(), brakeMuFR.end());
+        currentCar.brakeSlipSamples_Fx[1].insert(currentCar.brakeSlipSamples_Fx[1].end(),
+                                                 brakeFxFR.begin(), brakeFxFR.end());
+        currentCar.brakeSlipSamples_Fz[1].insert(currentCar.brakeSlipSamples_Fz[1].end(),
+                                                 brakeFzFR.begin(), brakeFzFR.end());
+        currentCar.brakeSlipSamples_speed[1].insert(currentCar.brakeSlipSamples_speed[1].end(),
+                                                    brakeSpeedFR.begin(), brakeSpeedFR.end());
+        currentCar.brakeSlipSamples_pressure[1].insert(currentCar.brakeSlipSamples_pressure[1].end(),
+                                                       brakePressureFR.begin(), brakePressureFR.end());
+
+        // Merge RL (wheel 2)
+        currentCar.brakeSlipSamples_slip[2].insert(currentCar.brakeSlipSamples_slip[2].end(),
+                                                   brakeSlipRL.begin(), brakeSlipRL.end());
+        currentCar.brakeSlipSamples_mu[2].insert(currentCar.brakeSlipSamples_mu[2].end(),
+                                                 brakeMuRL.begin(), brakeMuRL.end());
+        currentCar.brakeSlipSamples_Fx[2].insert(currentCar.brakeSlipSamples_Fx[2].end(),
+                                                 brakeFxRL.begin(), brakeFxRL.end());
+        currentCar.brakeSlipSamples_Fz[2].insert(currentCar.brakeSlipSamples_Fz[2].end(),
+                                                 brakeFzRL.begin(), brakeFzRL.end());
+        currentCar.brakeSlipSamples_speed[2].insert(currentCar.brakeSlipSamples_speed[2].end(),
+                                                    brakeSpeedRL.begin(), brakeSpeedRL.end());
+        currentCar.brakeSlipSamples_pressure[2].insert(currentCar.brakeSlipSamples_pressure[2].end(),
+                                                       brakePressureRL.begin(), brakePressureRL.end());
+
+        // Merge RR (wheel 3)
+        currentCar.brakeSlipSamples_slip[3].insert(currentCar.brakeSlipSamples_slip[3].end(),
+                                                   brakeSlipRR.begin(), brakeSlipRR.end());
+        currentCar.brakeSlipSamples_mu[3].insert(currentCar.brakeSlipSamples_mu[3].end(),
+                                                 brakeMuRR.begin(), brakeMuRR.end());
+        currentCar.brakeSlipSamples_Fx[3].insert(currentCar.brakeSlipSamples_Fx[3].end(),
+                                                 brakeFxRR.begin(), brakeFxRR.end());
+        currentCar.brakeSlipSamples_Fz[3].insert(currentCar.brakeSlipSamples_Fz[3].end(),
+                                                 brakeFzRR.begin(), brakeFzRR.end());
+        currentCar.brakeSlipSamples_speed[3].insert(currentCar.brakeSlipSamples_speed[3].end(),
+                                                    brakeSpeedRR.begin(), brakeSpeedRR.end());
+        currentCar.brakeSlipSamples_pressure[3].insert(currentCar.brakeSlipSamples_pressure[3].end(),
+                                                       brakePressureRR.begin(), brakePressureRR.end());
+
+        if (processAllFiles) {
+            int totalBrakeSamples = brakeSlipFL.size() + brakeSlipFR.size() + 
+                                   brakeSlipRL.size() + brakeSlipRR.size();
+            if (totalBrakeSamples > 0) {
+                cout << "  -> " << totalBrakeSamples << " brake samples (FL:" << brakeSlipFL.size()
+                     << ", FR:" << brakeSlipFR.size() << ", RL:" << brakeSlipRL.size()
+                     << ", RR:" << brakeSlipRR.size() << ")\n";
+            }
+        }
+    }
+
     if (processAllFiles) {
         cout << "  -> " << fileWotSlipRel.size() << " WOT samples (OLD method)\n";
         cout << "  -> " << fileWotSlipRL.size() << " WOT samples (NEW loaded radius method)\n";
-        
+
         // Sanity check: NEW method arrays should all have same size
         if (fileWotSlipRL.size() != fileWotFxRL.size() || 
             fileWotSlipRL.size() != fileWotSpeedRL.size() || 
@@ -5094,6 +6887,15 @@ CarData currentCar;
     outSlipRLBins.close();
     outOptSlipSpeed.close();
     outOptSlipRLSpeed.close();
+
+    // =========================
+    // EXPORT BRAKE SLIP ANALYSIS DATA
+    // =========================
+
+    if (ENABLE_BRAKE_SLIP_ANALYSIS) {
+        exportBrakeSlipSamples(currentCar);
+        exportBrakeSlipBins(currentCar);
+    }
 
     // =========================
     // INTERACTIVE PLOT MENU (available after single file OR all-files)
