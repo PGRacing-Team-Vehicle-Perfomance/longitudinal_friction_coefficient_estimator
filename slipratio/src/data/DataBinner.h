@@ -1,5 +1,5 @@
-#ifndef BINSTATS_H
-#define BINSTATS_H
+#ifndef DATABINNER_H
+#define DATABINNER_H
 
 #include <vector>
 
@@ -19,4 +19,4 @@ public:
         double minVal, double maxVal, double binWidth);
 };
 
-#endif // BINSTATS_H
+#endif // DATABINNER_H
