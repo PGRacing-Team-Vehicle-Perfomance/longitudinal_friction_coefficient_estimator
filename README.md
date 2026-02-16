@@ -2,6 +2,29 @@
 
 A C++ tool for analyzing tire slip ratio and longitudinal force (Fx) from vehicle telemetry data. Designed for motorsport applications to understand tire behavior under acceleration.
 
+## 📖 Documentation Quick Links
+
+- **[CODE_STRUCTURE.md](CODE_STRUCTURE.md)** - Visual guide to the refactored code structure
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** - Detailed architecture and design decisions  
+- **[REFACTORING_SUMMARY.md](REFACTORING_SUMMARY.md)** - What was refactored and why
+- **[src/README.md](slipratio/src/README.md)** - Module-by-module documentation
+
+## 🏗️ Code Organization
+
+The codebase has been refactored into modular, well-organized components:
+
+```
+slipratio/src/
+├── config/         # Configuration (VehicleConfig)
+├── physics/        # Physics calculations (TirePhysics, RoadLoadModel)
+├── data/          # Data structures and I/O (CarDatabase, CSVParser)
+├── processing/    # Data processing (planned)
+├── visualization/ # Plotting and export (planned)
+└── ui/           # User interface (planned)
+```
+
+See [CODE_STRUCTURE.md](CODE_STRUCTURE.md) for a visual guide to the new structure.
+
 ## Table of Contents
 
 - [Features](#features)
