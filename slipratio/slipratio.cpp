@@ -3533,189 +3533,264 @@ void telemetryViewerMenu() {
 void fixInputFileTimeSynchronization(const string& inputFilePath) {
     cout << "\n=== Manual Time Synchronization Tool ===\n";
     cout << "File: " << inputFilePath << "\n\n";
-    
+
     ifstream in(inputFilePath);
     if (!in.is_open()) {
         cerr << "Error: Cannot open file: " << inputFilePath << "\n";
         return;
     }
-    
+
     string line;
     if (!getline(in, line)) {
         cerr << "Error: Empty file\n";
         return;
     }
-    
+
     vector<string> header = parseCSVLine(stripBOM(line));
-    
-    // Find racebox columns that need to be shifted
+
+    // Find all potentially shiftable columns
     int cTime = findColByKey(header, { "Time" });
     int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
     int cGyroZ = findColByKey(header, { "gyroscope_racebox_z", "gyro_z" });
     int cYawFront = findColByKey(header, { "yaw_rate_front" });
     int cYawRear = findColByKey(header, { "yaw_rate_rear" });
-    
+    int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
+
     if (cTime < 0) {
         cerr << "Error: Missing Time column\n";
         return;
     }
-    
-    if (cAx < 0 && cGyroZ < 0 && cYawFront < 0 && cYawRear < 0) {
-        cerr << "Error: No racebox sensor columns found\n";
+
+    bool hasRaceboxSensors = (cAx >= 0 || cGyroZ >= 0 || cYawFront >= 0 || cYawRear >= 0);
+    bool hasGPSSpeed = (cGPSSpeed >= 0);
+
+    if (!hasRaceboxSensors && !hasGPSSpeed) {
+        cerr << "Error: No shiftable columns found (need racebox sensors or GPS speed)\n";
         return;
     }
-    
-    cout << "Found racebox columns:\n";
-    if (cAx >= 0) cout << "  - Accelerometer X\n";
-    if (cGyroZ >= 0) cout << "  - Gyroscope Z\n";
-    if (cYawFront >= 0) cout << "  - Yaw Rate Front\n";
-    if (cYawRear >= 0) cout << "  - Yaw Rate Rear\n";
-    
+
+    // Display available columns
+    cout << "Available channels for synchronization:\n\n";
+
+    if (hasRaceboxSensors) {
+        cout << "RACEBOX SENSORS:\n";
+        if (cAx >= 0) cout << "  - Accelerometer X\n";
+        if (cGyroZ >= 0) cout << "  - Gyroscope Z\n";
+        if (cYawFront >= 0) cout << "  - Yaw Rate Front\n";
+        if (cYawRear >= 0) cout << "  - Yaw Rate Rear\n";
+    }
+
+    if (hasGPSSpeed) {
+        cout << "\nGPS CHANNELS:\n";
+        cout << "  - GPS Speed\n";
+    }
+
+    // Channel selection menu
+    cout << "\n-====================================================================¬\n";
+    cout << "|  Which channels do you want to shift?                             |\n";
+    cout << "|====================================================================|\n";
+    if (hasRaceboxSensors) {
+        cout << "|  1 - Racebox sensors (accel, gyro, yaw) - DEFAULT                 |\n";
+    }
+    if (hasGPSSpeed) {
+        cout << "|  2 - GPS speed only                                                |\n";
+    }
+    cout << "|  0 - Cancel                                                        |\n";
+    cout << "L====================================================================-\n";
+    cout << "Choice: ";
+
+    int channelChoice;
+    cin >> channelChoice;
+    cin.ignore();
+
+    if (channelChoice == 0) {
+        cout << "Cancelled.\n";
+        return;
+    }
+
+    bool shiftRaceboxSensors = false;
+    bool shiftGPSSpeed = false;
+
+    if (channelChoice == 1 && hasRaceboxSensors) {
+        shiftRaceboxSensors = true;
+    } else if (channelChoice == 2 && hasGPSSpeed) {
+        shiftGPSSpeed = true;
+    } else {
+        cerr << "Invalid choice.\n";
+        return;
+    }
+
+    cout << "\nSelected mode: ";
+    if (shiftRaceboxSensors) {
+        cout << "Shift RACEBOX SENSORS\n";
+    } else if (shiftGPSSpeed) {
+        cout << "Shift GPS SPEED\n";
+    }
+
     // Read all data
     vector<vector<string>> allRows;
     vector<double> times;
-    
+
     double t0_ms = 0.0;
     bool haveT0 = false;
-    
+
     while (getline(in, line)) {
         if (line.empty()) continue;
-        
+
         vector<string> row = parseCSVLine(line);
         allRows.push_back(row);
-        
+
         if (cTime >= (int)row.size()) continue;
-        
+
         double timeVal = 0;
         if (!toDouble(row[cTime], timeVal)) continue;
-        
+
         if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
         double tsec = (timeVal - t0_ms) / 1000.0;
         times.push_back(tsec);
     }
     in.close();
-    
+
     if (times.empty()) {
         cerr << "Error: No valid time data\n";
         return;
     }
-    
+
     cout << "\nLoaded " << times.size() << " samples\n";
-    
+
     // Calculate sample rate
     double sampleRate = (times.size() > 1) ? (1.0 / (times[1] - times[0])) : 100.0;
     cout << "Sample rate: " << fixed << setprecision(1) << sampleRate << " Hz\n";
     cout << "Duration: " << setprecision(2) << times.back() << " seconds\n";
-    
+
     // Ask user for shift
     cout << "\n-====================================================================¬\n";
     cout << "|  Enter time shift in MILLISECONDS:                                 |\n";
-    cout << "|  - POSITIVE value: racebox data moves FORWARD in time              |\n";
-    cout << "|  - NEGATIVE value: racebox data moves BACKWARD in time             |\n";
+    cout << "|  - POSITIVE value: selected channels move FORWARD in time          |\n";
+    cout << "|  - NEGATIVE value: selected channels move BACKWARD in time         |\n";
     cout << "|                                                                    |\n";
-    cout << "|  Example: +100 ms means racebox data at t=0 becomes t=0.1         |\n";
-    cout << "|  Example: -100 ms means racebox data at t=0.1 becomes t=0         |\n";
+    if (shiftRaceboxSensors) {
+        cout << "|  Example: +100 ms means racebox data at t=0 becomes t=0.1         |\n";
+        cout << "|  Example: -100 ms means racebox data at t=0.1 becomes t=0         |\n";
+    } else if (shiftGPSSpeed) {
+        cout << "|  Example: +100 ms means GPS speed at t=0 becomes t=0.1            |\n";
+        cout << "|  Example: -100 ms means GPS speed at t=0.1 becomes t=0            |\n";
+    }
     cout << "L====================================================================-\n";
     cout << "\nShift [ms]: ";
-    
+
     double shiftMs;
     cin >> shiftMs;
     cin.ignore();
-    
+
     double shiftSec = shiftMs / 1000.0;
     double dt = (times.size() > 1) ? (times[1] - times[0]) : (1.0 / sampleRate);
     int shiftSamples = (int)round(shiftSec / dt);
-    
+
     cout << "\n-====================================================================¬\n";
     cout << "|  SHIFT CONFIRMATION                                                |\n";
     cout << "|====================================================================|\n";
     cout << "|  Shift in milliseconds: " << fixed << setprecision(1) << setw(8) << shiftMs << " ms                             |\n";
     cout << "|  Shift in seconds:      " << setprecision(4) << setw(8) << shiftSec << " s                              |\n";
     cout << "|  Shift in samples:      " << setw(8) << shiftSamples << "                                   |\n";
+    if (shiftRaceboxSensors) {
+        cout << "|  Channels: Racebox sensors (accel, gyro, yaw)                     |\n";
+    } else if (shiftGPSSpeed) {
+        cout << "|  Channels: GPS speed only                                          |\n";
+    }
     cout << "L====================================================================-\n";
-    
-    
-    cout << "L====================================================================-\n";
-    
+
     cout << "\nProceed with this shift? (y/n): ";
     char confirm;
     cin >> confirm;
     cin.ignore();
-    
+
     if (confirm != 'y' && confirm != 'Y') {
         cout << "Cancelled.\n";
         return;
     }
-    
+
     // Generate output filename
     size_t lastSlash = inputFilePath.find_last_of("/\\");
     size_t lastDot = inputFilePath.find_last_of(".");
     string baseName = inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1);
     string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_corrected.csv";
-    
+
     cout << "\nWriting corrected file: " << outputFilePath << "\n";
-    
+
     // Write corrected CSV
     ofstream out(outputFilePath);
     if (!out.is_open()) {
         cerr << "Error: Cannot create output file\n";
         return;
     }
-    
+
     // Write header (with proper CSV formatting)
     for (size_t i = 0; i < header.size(); i++) {
         out << formatCSVField(header[i]);
         if (i < header.size() - 1) out << ",";
     }
     out << "\n";
-    
-    // Write data with shifted racebox columns
+
+    // Write data with shifted columns
     cout << "Applying time shift...\n";
     int linesWritten = 0;
     int linesShifted = 0;
-    
+
     for (size_t i = 0; i < allRows.size(); i++) {
         vector<string> row = allRows[i];
-        
-        // Positive shift: racebox moves FORWARD (+shift samples in array index)
-        // Negative shift: racebox moves BACKWARD (-shift samples in array index)
+
+        // Positive shift: data moves FORWARD (+shift samples in array index)
+        // Negative shift: data moves BACKWARD (-shift samples in array index)
         // For writing at position i, we read from position (i - shiftSamples)
         int sourceIdx = (int)i - shiftSamples;
         bool useShiftedData = (sourceIdx >= 0 && sourceIdx < (int)allRows.size());
-        
+
         for (size_t col = 0; col < row.size(); col++) {
-            // Check if this column is a racebox sensor
-            bool isRaceboxColumn = false;
-            if ((int)col == cAx || (int)col == cGyroZ || 
-                (int)col == cYawFront || (int)col == cYawRear) {
-                isRaceboxColumn = true;
+            // Check if this column should be shifted
+            bool isShiftableColumn = false;
+
+            if (shiftRaceboxSensors) {
+                // Shift racebox sensor columns
+                if ((int)col == cAx || (int)col == cGyroZ || 
+                    (int)col == cYawFront || (int)col == cYawRear) {
+                    isShiftableColumn = true;
+                }
+            } else if (shiftGPSSpeed) {
+                // Shift GPS speed column
+                if ((int)col == cGPSSpeed) {
+                    isShiftableColumn = true;
+                }
             }
-            
-            if (isRaceboxColumn && useShiftedData) {
+
+            if (isShiftableColumn && useShiftedData) {
                 // Use value from shifted position (with proper CSV formatting)
                 out << formatCSVField(allRows[sourceIdx][col]);
                 if (i % 100 == 0) linesShifted++;
-            } else if (isRaceboxColumn && !useShiftedData) {
+            } else if (isShiftableColumn && !useShiftedData) {
                 // Outside valid range - write empty (no formatting needed)
                 out << "";
             } else {
-                // Non-racebox column - use original value (with proper CSV formatting)
+                // Non-shifted column - use original value (with proper CSV formatting)
                 out << formatCSVField(row[col]);
             }
-            
+
             if (col < row.size() - 1) out << ",";
         }
         out << "\n";
         linesWritten++;
     }
-    
+
     out.close();
-    
+
+    string channelType = shiftRaceboxSensors ? "Racebox sensors" : "GPS speed";
+
     cout << "\n-====================================================================¬\n";
-    cout << "|  ? CORRECTED FILE SAVED SUCCESSFULLY                               |\n";
+    cout << "|  ✓ CORRECTED FILE SAVED SUCCESSFULLY                               |\n";
     cout << "|====================================================================|\n";
     cout << "|  Original:  " << left << setw(55) << inputFilePath.substr(lastSlash + 1) << "|\n";
     cout << "|  Corrected: " << setw(55) << (baseName + "_corrected.csv") << "|\n";
+    cout << "|  Channels:  " << setw(55) << channelType << "|\n";
     cout << "|  Shift:     " << setw(8) << shiftMs << " ms (" << shiftSamples << " samples)                         |\n";
     cout << "|  Lines:     " << setw(55) << to_string(linesWritten) << "|\n";
     cout << "L====================================================================-\n\n";
