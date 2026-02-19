@@ -39,7 +39,7 @@ namespace fs = std::filesystem;
 #define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
 #define AERO_CDA           1.56          // Drag coefficient x Area (m2) - total CdA of vehicle
 
-// PREDEFINED ROAD LOAD
+// PREDEFINED TOTAL DRAG
 #define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
@@ -138,9 +138,9 @@ namespace fs = std::filesystem;
 
 // Reference speed filter for brake slip analysis
 #define USE_BRAKE_REFERENCE_FILTER   0         // 1 = use complementary filter, 0 = use GPS only
-#define BRAKE_FILTER_GPS_WEIGHT      0.7       // Weight for GPS (low freq truth)
-#define BRAKE_FILTER_WHEEL_WEIGHT    0.2       // Weight for non-slipping wheel (when valid)
-#define BRAKE_FILTER_ACCEL_WEIGHT    0.1       // Weight for integrated acceleration
+#define BRAKE_FILTER_GPS_WEIGHT      0.5       // Weight for GPS (low freq truth)
+#define BRAKE_FILTER_WHEEL_WEIGHT    0.1       // Weight for non-slipping wheel (when valid)
+#define BRAKE_FILTER_ACCEL_WEIGHT    0.4       // Weight for integrated acceleration
 #define BRAKE_FILTER_MAX_SLIP_TRUST  1.00      // Max slip ratio to trust wheel speed
 
 // OPTIONAL: Coastdown filtering with brake and yaw detection
@@ -164,6 +164,11 @@ namespace fs = std::filesystem;
 #define GPS_DELAY_MAX_SEC             2.0        // Max absolute delay to search (seconds)
 #define GPS_DELAY_MIN_SPEED_KPH       5.0        // Minimum speed for correlation (km/h)
 #define GPS_DELAY_MIN_SAMPLES         250         // Minimum samples for delay estimation
+
+// Racebox speed configuration
+#define USE_RACEBOX_SPEED_FOR_BRAKE_REF 1        // 1 = use speed_racebox for brake analysis, 0 = use GPS speed
+                                                  // speed_racebox is delay-corrected and interpolated like GPS speed
+                                                  // In time sync tool: shifted together with racebox sensors OR separately
 
 // =========================
 // Gear Change Filtering Configuration
@@ -232,17 +237,17 @@ namespace fs = std::filesystem;
 // Car Data Structure (REFACTORED - stores raw data points)
 // =========================
 
-struct RoadLoadCoeff {
+struct TotalDragCoeff {
     double A, B, C;
     int numPoints;
     string timestamp;
 
-    RoadLoadCoeff() : A(0), B(0), C(0), numPoints(0), timestamp("") {}
+    TotalDragCoeff() : A(0), B(0), C(0), numPoints(0), timestamp("") {}
 };
 
 struct CarData {
     string name;
-    RoadLoadCoeff roadLoad;
+    TotalDragCoeff totalDrag;
 
     // RAW coastdown points (for recomputation)
     vector<double> coastdownSpeeds;
@@ -1053,7 +1058,7 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     return true;
 }
 
-static bool fitRoadLoadABC(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0, double& C0) {
+static bool fitTotalDragABC(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0, double& C0) {
     if (v_kph.size() < 12) return false;
 
     double S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0;
@@ -1103,7 +1108,7 @@ static bool solve2x2(double A[2][2], double b[2], double x[2]) {
     return true;
 }
 
-static bool fitRoadLoadAB(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0) {
+static bool fitTotalDragAB(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0) {
     if (v_kph.size() < 6) return false;
     
     // Subtract known drag force from measured force
@@ -1229,18 +1234,18 @@ bool loadCarData(const string& carName, CarData& car) {
     car.name = carName;
     string line;
 
-    // Read road load coefficients
-    if (getline(file, line) && line == "[RoadLoad]") {
+    // Read total drag coefficients (backwards compatible with old [RoadLoad] name)
+    if (getline(file, line) && (line == "[TotalDrag]" || line == "[RoadLoad]")) {
         getline(file, line);
-        car.roadLoad.A = stod(line.substr(2));
+        car.totalDrag.A = stod(line.substr(2));
         getline(file, line);
-        car.roadLoad.B = stod(line.substr(2));
+        car.totalDrag.B = stod(line.substr(2));
         getline(file, line);
-        car.roadLoad.C = stod(line.substr(2));
+        car.totalDrag.C = stod(line.substr(2));
         getline(file, line);
-        car.roadLoad.numPoints = stoi(line.substr(10));
+        car.totalDrag.numPoints = stoi(line.substr(10));
         getline(file, line);
-        car.roadLoad.timestamp = line.substr(10);
+        car.totalDrag.timestamp = line.substr(10);
     }
 
     // Read RAW coastdown points
@@ -1338,12 +1343,12 @@ bool saveCarData(const CarData& car) {
     ofstream file(getCarFilePath(car.name));
     if (!file.is_open()) return false;
 
-    file << "[RoadLoad]\n";
-    file << "A=" << fixed << setprecision(6) << car.roadLoad.A << "\n";
-    file << "B=" << car.roadLoad.B << "\n";
-    file << "C=" << car.roadLoad.C << "\n";
-    file << "NumPoints=" << car.roadLoad.numPoints << "\n";
-    file << "Timestamp=" << car.roadLoad.timestamp << "\n";
+    file << "[TotalDrag]\n";
+    file << "A=" << fixed << setprecision(6) << car.totalDrag.A << "\n";
+    file << "B=" << car.totalDrag.B << "\n";
+    file << "C=" << car.totalDrag.C << "\n";
+    file << "NumPoints=" << car.totalDrag.numPoints << "\n";
+    file << "Timestamp=" << car.totalDrag.timestamp << "\n";
 
     // Save RAW coastdown data points
     file << "[CoastdownRawData]\n";
@@ -1397,8 +1402,8 @@ bool deleteCarData(const string& carName) {
     return remove(getCarFilePath(carName).c_str()) == 0;
 }
 
-void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff& newCoeff,
-    const RoadLoadCoeff& combinedCoeff) {
+void writeCoastdownComparison(const TotalDragCoeff& oldCoeff, const TotalDragCoeff& newCoeff,
+    const TotalDragCoeff& combinedCoeff) {
     ofstream file(OUT_COASTDOWN_COMPARISON);
     if (!file.is_open()) return;
 
@@ -1433,7 +1438,7 @@ void writeCoastdownComparison(const RoadLoadCoeff& oldCoeff, const RoadLoadCoeff
         file << "Not included (using m = " << VEHICLE_MASS_KG << " kg)\n";
     }
 
-    file << "\nSpeed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N";
+    file << "Speed_kph,F_old_N,F_new_N,F_combined_N,Diff_new_old_N,Diff_combined_old_N";
     
     // Add separate columns for rolling vs drag breakdown when using known drag
     if (USE_KNOWN_DRAG) {
@@ -2651,9 +2656,9 @@ void compareCoastdownPlot(const CarData& car1, const CarData& car2) {
     }
     pyScript << "]\n\n";
     
-    pyScript << "A1 = " << car1.roadLoad.A << "\n";
-    pyScript << "B1 = " << car1.roadLoad.B << "\n";
-    pyScript << "C1 = " << car1.roadLoad.C << "\n\n";
+    pyScript << "A1 = " << car1.totalDrag.A << "\n";
+    pyScript << "B1 = " << car1.totalDrag.B << "\n";
+    pyScript << "C1 = " << car1.totalDrag.C << "\n\n";
     
     // Export Car 2 data
     pyScript << "# Car 2: " << car2.name << "\n";
@@ -2671,9 +2676,9 @@ void compareCoastdownPlot(const CarData& car1, const CarData& car2) {
     }
     pyScript << "]\n\n";
     
-    pyScript << "A2 = " << car2.roadLoad.A << "\n";
-    pyScript << "B2 = " << car2.roadLoad.B << "\n";
-    pyScript << "C2 = " << car2.roadLoad.C << "\n\n";
+    pyScript << "A2 = " << car2.totalDrag.A << "\n";
+    pyScript << "B2 = " << car2.totalDrag.B << "\n";
+    pyScript << "C2 = " << car2.totalDrag.C << "\n\n";
     
     // Aero parameters
     pyScript << "USE_KNOWN_DRAG = " << USE_KNOWN_DRAG << "\n";
@@ -2714,7 +2719,7 @@ void compareCoastdownPlot(const CarData& car1, const CarData& car2) {
     pyScript << "ax1.plot(v_curve, F_curve2, 'r-', linewidth=2, label='" << car2.name << " fit')\n";
     pyScript << "ax1.grid(True, alpha=0.3)\n";
     pyScript << "ax1.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax1.set_ylabel('Road Load Force [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Total Drag Force [N]', fontsize=12, fontweight='bold')\n";
     pyScript << "ax1.set_title('Coastdown Comparison', fontsize=14, fontweight='bold')\n";
     pyScript << "ax1.legend(fontsize=10)\n\n";
     
@@ -2784,13 +2789,13 @@ void generateCoastdownPlot(const CarData& car) {
     }
     pyScript << "]\n\n";
     
-    // Road load coefficients
-    pyScript << "# Road load coefficients\n";
-    pyScript << "A = " << car.roadLoad.A << "\n";
-    pyScript << "B = " << car.roadLoad.B << "\n";
-    pyScript << "C = " << car.roadLoad.C << "\n";
-    pyScript << "num_points = " << car.roadLoad.numPoints << "\n";
-    pyScript << "timestamp = '" << car.roadLoad.timestamp << "'\n\n";
+    // Total drag coefficients
+    pyScript << "# Total drag coefficients\n";
+    pyScript << "A = " << car.totalDrag.A << "\n";
+    pyScript << "B = " << car.totalDrag.B << "\n";
+    pyScript << "C = " << car.totalDrag.C << "\n";
+    pyScript << "num_points = " << car.totalDrag.numPoints << "\n";
+    pyScript << "timestamp = '" << car.totalDrag.timestamp << "'\n\n";
     
     // Aero parameters
     pyScript << "# Aerodynamic parameters\n";
@@ -2847,7 +2852,7 @@ void generateCoastdownPlot(const CarData& car) {
     pyScript << "ax1.plot(v_curve, F_curve, 'r-', linewidth=2, label=curve_label)\n";
     pyScript << "ax1.grid(True, alpha=0.3)\n";
     pyScript << "ax1.set_xlabel('Speed [km/h]', fontsize=12, fontweight='bold')\n";
-    pyScript << "ax1.set_ylabel('Road Load Force [N]', fontsize=12, fontweight='bold')\n";
+    pyScript << "ax1.set_ylabel('Total Drag Force [N]', fontsize=12, fontweight='bold')\n";
     pyScript << "ax1.set_title(f'Coastdown Data - " << car.name << "', fontsize=14, fontweight='bold')\n";
     pyScript << "ax1.legend(fontsize=10)\n\n";
     
@@ -3077,8 +3082,8 @@ vector<ChannelGroup> detectChannelGroups(const vector<string>& header) {
         string h = header[i];
         if (h.find("speed") != string::npos && 
             (h.find("front") != string::npos || h.find("rear") != string::npos || 
-             h.find("gps") != string::npos || h.find("v_front") != string::npos || 
-             h.find("v_rear") != string::npos)) {
+             h.find("gps") != string::npos || h.find("racebox") != string::npos ||
+             h.find("v_front") != string::npos || h.find("v_rear") != string::npos)) {
             speedGroup.channelNames.push_back(h);
             speedGroup.columnIndices.push_back(i);
         }
@@ -3555,6 +3560,7 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     int cYawFront = findColByKey(header, { "yaw_rate_front" });
     int cYawRear = findColByKey(header, { "yaw_rate_rear" });
     int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
+    int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
 
     if (cTime < 0) {
         cerr << "Error: Missing Time column\n";
@@ -3563,9 +3569,10 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
 
     bool hasRaceboxSensors = (cAx >= 0 || cGyroZ >= 0 || cYawFront >= 0 || cYawRear >= 0);
     bool hasGPSSpeed = (cGPSSpeed >= 0);
+    bool hasRaceboxSpeed = (cRaceboxSpeed >= 0);
 
-    if (!hasRaceboxSensors && !hasGPSSpeed) {
-        cerr << "Error: No shiftable columns found (need racebox sensors or GPS speed)\n";
+    if (!hasRaceboxSensors && !hasGPSSpeed && !hasRaceboxSpeed) {
+        cerr << "Error: No shiftable columns found (need racebox sensors, GPS speed, or racebox speed)\n";
         return;
     }
 
@@ -3580,6 +3587,11 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
         if (cYawRear >= 0) cout << "  - Yaw Rate Rear\n";
     }
 
+    if (hasRaceboxSpeed) {
+        cout << "\nRACEBOX SPEED:\n";
+        cout << "  - Racebox Speed\n";
+    }
+
     if (hasGPSSpeed) {
         cout << "\nGPS CHANNELS:\n";
         cout << "  - GPS Speed\n";
@@ -3592,8 +3604,14 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     if (hasRaceboxSensors) {
         cout << "|  1 - Racebox sensors (accel, gyro, yaw) - DEFAULT                 |\n";
     }
+    if (hasRaceboxSpeed) {
+        cout << "|  2 - Racebox speed only                                            |\n";
+    }
     if (hasGPSSpeed) {
-        cout << "|  2 - GPS speed only                                                |\n";
+        cout << "|  3 - GPS speed only                                                |\n";
+    }
+    if (hasRaceboxSensors && hasRaceboxSpeed) {
+        cout << "|  4 - All Racebox channels (sensors + speed)                        |\n";
     }
     cout << "|  0 - Cancel                                                        |\n";
     cout << "L====================================================================-\n";
@@ -3609,20 +3627,30 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     }
 
     bool shiftRaceboxSensors = false;
+    bool shiftRaceboxSpeed = false;
     bool shiftGPSSpeed = false;
 
     if (channelChoice == 1 && hasRaceboxSensors) {
         shiftRaceboxSensors = true;
-    } else if (channelChoice == 2 && hasGPSSpeed) {
+    } else if (channelChoice == 2 && hasRaceboxSpeed) {
+        shiftRaceboxSpeed = true;
+    } else if (channelChoice == 3 && hasGPSSpeed) {
         shiftGPSSpeed = true;
+    } else if (channelChoice == 4 && hasRaceboxSensors && hasRaceboxSpeed) {
+        shiftRaceboxSensors = true;
+        shiftRaceboxSpeed = true;
     } else {
         cerr << "Invalid choice.\n";
         return;
     }
 
     cout << "\nSelected mode: ";
-    if (shiftRaceboxSensors) {
+    if (shiftRaceboxSensors && shiftRaceboxSpeed) {
+        cout << "Shift ALL RACEBOX CHANNELS\n";
+    } else if (shiftRaceboxSensors) {
         cout << "Shift RACEBOX SENSORS\n";
+    } else if (shiftRaceboxSpeed) {
+        cout << "Shift RACEBOX SPEED\n";
     } else if (shiftGPSSpeed) {
         cout << "Shift GPS SPEED\n";
     }
@@ -3669,12 +3697,14 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     cout << "|  - POSITIVE value: selected channels move FORWARD in time          |\n";
     cout << "|  - NEGATIVE value: selected channels move BACKWARD in time         |\n";
     cout << "|                                                                    |\n";
-    if (shiftRaceboxSensors) {
-        cout << "|  Example: +100 ms means racebox data at t=0 becomes t=0.1         |\n";
-        cout << "|  Example: -100 ms means racebox data at t=0.1 becomes t=0         |\n";
+    if (shiftRaceboxSensors && shiftRaceboxSpeed) {
+        cout << "|  Example: +100 ms means all racebox data at t=0 becomes t=0.1     |\n";
+    } else if (shiftRaceboxSensors) {
+        cout << "|  Example: +100 ms means racebox sensors at t=0 becomes t=0.1      |\n";
+    } else if (shiftRaceboxSpeed) {
+        cout << "|  Example: +100 ms means racebox speed at t=0 becomes t=0.1        |\n";
     } else if (shiftGPSSpeed) {
         cout << "|  Example: +100 ms means GPS speed at t=0 becomes t=0.1            |\n";
-        cout << "|  Example: -100 ms means GPS speed at t=0.1 becomes t=0            |\n";
     }
     cout << "L====================================================================-\n";
     cout << "\nShift [ms]: ";
@@ -3693,8 +3723,12 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
     cout << "|  Shift in milliseconds: " << fixed << setprecision(1) << setw(8) << shiftMs << " ms                             |\n";
     cout << "|  Shift in seconds:      " << setprecision(4) << setw(8) << shiftSec << " s                              |\n";
     cout << "|  Shift in samples:      " << setw(8) << shiftSamples << "                                   |\n";
-    if (shiftRaceboxSensors) {
+    if (shiftRaceboxSensors && shiftRaceboxSpeed) {
+        cout << "|  Channels: All Racebox (sensors + speed)                          |\n";
+    } else if (shiftRaceboxSensors) {
         cout << "|  Channels: Racebox sensors (accel, gyro, yaw)                     |\n";
+    } else if (shiftRaceboxSpeed) {
+        cout << "|  Channels: Racebox speed only                                      |\n";
     } else if (shiftGPSSpeed) {
         cout << "|  Channels: GPS speed only                                          |\n";
     }
@@ -3756,7 +3790,16 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
                     (int)col == cYawFront || (int)col == cYawRear) {
                     isShiftableColumn = true;
                 }
-            } else if (shiftGPSSpeed) {
+            }
+
+            if (shiftRaceboxSpeed) {
+                // Shift racebox speed column
+                if ((int)col == cRaceboxSpeed) {
+                    isShiftableColumn = true;
+                }
+            }
+
+            if (shiftGPSSpeed) {
                 // Shift GPS speed column
                 if ((int)col == cGPSSpeed) {
                     isShiftableColumn = true;
@@ -3783,7 +3826,16 @@ void fixInputFileTimeSynchronization(const string& inputFilePath) {
 
     out.close();
 
-    string channelType = shiftRaceboxSensors ? "Racebox sensors" : "GPS speed";
+    string channelType;
+    if (shiftRaceboxSensors && shiftRaceboxSpeed) {
+        channelType = "All Racebox channels";
+    } else if (shiftRaceboxSensors) {
+        channelType = "Racebox sensors";
+    } else if (shiftRaceboxSpeed) {
+        channelType = "Racebox speed";
+    } else if (shiftGPSSpeed) {
+        channelType = "GPS speed";
+    }
 
     cout << "\n-====================================================================¬\n";
     cout << "|  ✓ CORRECTED FILE SAVED SUCCESSFULLY                               |\n";
@@ -5384,12 +5436,12 @@ CarData currentCar;
         }
 
         cout << "Loaded car: " << currentCar.name << "\n";
-        cout << "Stored road load: F = " << currentCar.roadLoad.A
-            << " + " << currentCar.roadLoad.B << "*v + "
-            << currentCar.roadLoad.C << "*v^2\n";
-        cout << "Based on " << currentCar.roadLoad.numPoints << " coastdown points (";
+        cout << "Stored total drag: F = " << currentCar.totalDrag.A
+            << " + " << currentCar.totalDrag.B << "*v + "
+            << currentCar.totalDrag.C << "*v^2\n";
+        cout << "Based on " << currentCar.totalDrag.numPoints << " coastdown points (";
         cout << currentCar.coastdownSpeeds.size() << " raw points stored)\n";
-        cout << "Last updated: " << currentCar.roadLoad.timestamp << "\n";
+        cout << "Last updated: " << currentCar.totalDrag.timestamp << "\n";
         cout << "Slip relative data (OLD): " << currentCar.slipRelSamples_slip.size() << " raw samples\n";
         cout << "Slip loaded radius data (NEW): " << currentCar.slipRLSamples_slip.size() << " raw samples\n\n";
 
@@ -5540,12 +5592,14 @@ CarData currentCar;
         vector<double> t_s, ax_mps2, tps;
         vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
         vector<double> gps_speed_kph;
+        vector<double> racebox_speed_kph;  // Racebox speed channel (delay-corrected)
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
         vector<double> lastGearChangeTime;
         vector<double> brake_front, brake_rear;  // Brake pressure channels (bar)
         bool hasWheelSpeeds;
         bool hasGear, hasRPM, hasGearChangeTime;
+        bool hasGPSSpeed, hasRaceboxSpeed;  // Speed source flags
         int validSamples;
 
         // Gear shift state tracking for auto mode
@@ -5591,6 +5645,7 @@ CarData currentCar;
         int cRR = findColByKey(header, { "rear_right_speed" });
         int cTPS = findColByKey(header, { "tps", "throttle" });
         int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
+        int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
         int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
         int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
         int cGearChangeTimeCol = findColByKey(header, { "gear_change_time" });
@@ -5609,6 +5664,7 @@ CarData currentCar;
         bool hasGearChangeTime = (cGearChangeTimeCol >= 0);
         bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
         bool hasGPSSpeed = (cGPSSpeed >= 0);
+        bool hasRaceboxSpeed = (cRaceboxSpeed >= 0);
         
         // Check which brake and yaw sensors are available
         bool hasBrakeFront = (cBrakeFront >= 0);
@@ -5617,7 +5673,7 @@ CarData currentCar;
         bool hasYawFront = (cYawFront >= 0);
         bool hasYawRear = (cYawRear >= 0);
 
-        if (!hasWheelSpeeds && !hasGPSSpeed) {
+        if (!hasWheelSpeeds && !hasGPSSpeed && !hasRaceboxSpeed) {
             cerr << "Error: No speed data in " << selectedFile << "\n";
             if (!processAllFiles) return 1;
             continue;
@@ -5637,9 +5693,9 @@ CarData currentCar;
         // =========================
         // Read SPARSE data from file - each channel separately
         // =========================
-        
+
         SparseChannel sparseAx, sparseFL, sparseFR, sparseRL, sparseRR;
-        SparseChannel sparseGpsSpeed, sparseTps, sparseRpm, sparseGct;
+        SparseChannel sparseGpsSpeed, sparseRaceboxSpeed, sparseTps, sparseRpm, sparseGct;
         SparseChannel sparseBrakeFront, sparseBrakeRear;
         SparseChannel sparseGyroZ, sparseYawFront, sparseYawRear;
         SparseChannelInt sparseGear;
@@ -5705,6 +5761,13 @@ CarData currentCar;
             //   - WOT SLIP:   GPS speed is ONLY used as fallback when front wheel speeds unavailable
             if (hasGPSSpeed && cGPSSpeed >= 0 && cGPSSpeed < (int)row.size() && toDouble(row[cGPSSpeed], tmp)) {
                 sparseGpsSpeed.addSample(tsec, tmp);
+            }
+
+            // CRITICAL: ALWAYS read Racebox speed if available
+            // Racebox speed is handled identically to GPS speed (delay-corrected, interpolated)
+            // Can be selected as reference speed for brake slip analysis via USE_RACEBOX_SPEED_FOR_BRAKE_REF
+            if (hasRaceboxSpeed && cRaceboxSpeed >= 0 && cRaceboxSpeed < (int)row.size() && toDouble(row[cRaceboxSpeed], tmp)) {
+                sparseRaceboxSpeed.addSample(tsec, tmp);
             }
             
             if (hasGear && cGear >= 0 && cGear < (int)row.size() && toDouble(row[cGear], tmp)) {
@@ -5822,6 +5885,61 @@ CarData currentCar;
             cout << "\n";
         }
 
+        // Racebox speed delay auto-sync: apply same delay correction as GPS
+        if (ENABLE_GPS_DELAY_AUTO_SYNC && hasRaceboxSpeed && !sparseRaceboxSpeed.empty() && sparseRaceboxSpeed.times.size() >= GPS_DELAY_MIN_SAMPLES) {
+            cout << "=== Racebox Speed Delay Auto-Sync ===\n";
+            cout << "Analyzing Racebox speed delay for: " << selectedFile << "\n";
+
+            // Build reference signals at uniform intervals for correlation
+            vector<double> testTimeGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+
+            // Interpolate signals to uniform grid for correlation
+            vector<double> wheelRef, axRef, raceboxTest;
+
+            if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+                // Primary: use front wheel speed as reference
+                vector<double> fl = interpolateSparseChannel(sparseFL, testTimeGrid, 0.0);
+                vector<double> fr = interpolateSparseChannel(sparseFR, testTimeGrid, 0.0);
+                wheelRef.resize(testTimeGrid.size());
+                for (size_t i = 0; i < testTimeGrid.size(); i++) {
+                    wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+                }
+            }
+
+            if (!sparseAx.empty()) {
+                axRef = interpolateSparseChannel(sparseAx, testTimeGrid, 0.0);
+            }
+
+            raceboxTest = interpolateSparseChannel(sparseRaceboxSpeed, testTimeGrid, 0.0);
+
+            // Estimate delay
+            int delaySamples = estimateGpsDelaySamples(wheelRef, raceboxTest, axRef, sampleRate);
+            double delaySeconds = delaySamples / sampleRate;
+
+            cout << "Detected Racebox speed delay: " << fixed << setprecision(3) << delaySeconds << " s (" 
+                 << delaySamples << " samples @ " << setprecision(1) << sampleRate << " Hz)\n";
+
+            if (fabs(delaySeconds) >= 0.01) {  // Only apply if significant (>10ms)
+                // Shift Racebox speed timestamps to compensate for delay
+                for (size_t i = 0; i < sparseRaceboxSpeed.times.size(); i++) {
+                    sparseRaceboxSpeed.times[i] -= delaySeconds;
+                }
+
+                cout << "[OK] Racebox speed timestamps shifted by " << setprecision(3) << -delaySeconds 
+                     << " s to compensate\n";
+
+                // Update time bounds if Racebox speed data extends beyond previous range
+                if (!sparseRaceboxSpeed.times.empty()) {
+                    tMin = min(tMin, sparseRaceboxSpeed.times.front());
+                    tMax = max(tMax, sparseRaceboxSpeed.times.back());
+                }
+            } else {
+                cout << "[OK] Racebox speed delay negligible, no correction needed\n";
+            }
+
+            cout << "\n";
+        }
+
         // =========================
         // Interpolate sparse channels to uniform time grid
         // =========================
@@ -5842,6 +5960,8 @@ CarData currentCar;
         fd.hasGear = hasGear;
         fd.hasRPM = hasRPM;
         fd.hasGearChangeTime = hasGearChangeTime;
+        fd.hasGPSSpeed = hasGPSSpeed;
+        fd.hasRaceboxSpeed = hasRaceboxSpeed;
 
         fd.t_s = uniformTime;
         fd.ax_mps2 = interpolateSparseChannel(sparseAx, uniformTime, 0.0);
@@ -5850,6 +5970,9 @@ CarData currentCar;
         // CRITICAL: GPS speed is ALWAYS interpolated to uniform grid
         // This ensures it's available as a proper time-aligned channel like wheel speeds
         fd.gps_speed_kph = interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0);
+
+        // Racebox speed is also always interpolated when available
+        fd.racebox_speed_kph = interpolateSparseChannel(sparseRaceboxSpeed, uniformTime, 0.0);
 
         if (hasWheelSpeeds) {
             // Interpolate all wheel speeds to uniform grid
@@ -6031,15 +6154,15 @@ CarData currentCar;
 
     double A, B, C;
 
-    // Check if using predefined road load (for debugging)
+    // Check if using predefined total drag (for debugging)
     if (USE_PREDEFINED_ROAD_LOAD) {
         A = PREDEFINED_ROAD_LOAD_A;
         B = PREDEFINED_ROAD_LOAD_B;
-        
+
         if (USE_KNOWN_DRAG) {
             C = 0.0;  // C is calculated from drag formula
             cout << "\n-====================================================================¬\n";
-            cout << "|  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          |\n";
+            cout << "|  USING PREDEFINED TOTAL DRAG (DEBUG MODE)                          |\n";
             cout << "|====================================================================|\n";
             cout << "|  Rolling resistance: F_roll = " << A << " + " << B << "*v             |\n";
             cout << "|  Drag: calculated from CdA = " << AERO_CDA << "                       |\n";
@@ -6047,28 +6170,28 @@ CarData currentCar;
         } else {
             C = PREDEFINED_ROAD_LOAD_C;
             cout << "\n-====================================================================¬\n";
-            cout << "|  USING PREDEFINED ROAD LOAD (DEBUG MODE)                          |\n";
+            cout << "|  USING PREDEFINED TOTAL DRAG (DEBUG MODE)                          |\n";
             cout << "|====================================================================|\n";
-            cout << "|  F_road = " << A << " + " << B << "*v + " << C << "*v2            |\n";
+            cout << "|  F_total_drag = " << A << " + " << B << "*v + " << C << "*v2            |\n";
             cout << "L==============================================================================-\n";
         }
-        
+
         // Still collect coastdown data for potential future use, but don't fit
         cout << "Coastdown data collected but NOT used for fitting: " 
              << allFilesCoastV.size() << " points\n";
-        
+
         // Optionally update car data with predefined values
-        currentCar.roadLoad.A = A;
-        currentCar.roadLoad.B = B;
-        currentCar.roadLoad.C = C;
-        currentCar.roadLoad.numPoints = 0;  // Mark as predefined
-        currentCar.roadLoad.timestamp = getCurrentTimestamp() + " (PREDEFINED)";
+        currentCar.totalDrag.A = A;
+        currentCar.totalDrag.B = B;
+        currentCar.totalDrag.C = C;
+        currentCar.totalDrag.numPoints = 0;  // Mark as predefined
+        currentCar.totalDrag.timestamp = getCurrentTimestamp() + " (PREDEFINED)";
         
     } else {
         // Original coastdown fitting logic
-        A = currentCar.roadLoad.A;
-        B = currentCar.roadLoad.B;
-        C = currentCar.roadLoad.C;
+        A = currentCar.totalDrag.A;
+        B = currentCar.totalDrag.B;
+        C = currentCar.totalDrag.C;
 
         if (processAllFiles) {
             cout << "\n=== PHASE 2: Fitting combined coastdown from all files ===\n";
@@ -6081,16 +6204,16 @@ CarData currentCar;
         combinedCoastV.insert(combinedCoastV.end(), allFilesCoastV.begin(), allFilesCoastV.end());
         combinedCoastF.insert(combinedCoastF.end(), allFilesCoastF.begin(), allFilesCoastF.end());
 
-        RoadLoadCoeff newCoeff, combinedCoeff;
+        TotalDragCoeff newCoeff, combinedCoeff;
         bool hasNewCoastdown = (allFilesCoastV.size() >= 12);
 
         if (hasNewCoastdown) {
             bool newFitOK;
             if (USE_KNOWN_DRAG) {
-                newFitOK = fitRoadLoadAB(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B);
+                newFitOK = fitTotalDragAB(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B);
                 newCoeff.C = 0.0;
             } else {
-                newFitOK = fitRoadLoadABC(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B, newCoeff.C);
+                newFitOK = fitTotalDragABC(allFilesCoastV, allFilesCoastF, newCoeff.A, newCoeff.B, newCoeff.C);
             }
             newCoeff.numPoints = allFilesCoastV.size();
             newCoeff.timestamp = getCurrentTimestamp();
@@ -6100,13 +6223,13 @@ CarData currentCar;
                      << newCoeff.A << " + " << newCoeff.B << "*v + " << newCoeff.C << "*v^2\n";
             }
 
-            if (!isNewCar && currentCar.roadLoad.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
+            if (!isNewCar && currentCar.totalDrag.numPoints > 0 && !currentCar.coastdownSpeeds.empty()) {
                 bool combinedFitOK;
                 if (USE_KNOWN_DRAG) {
-                    combinedFitOK = fitRoadLoadAB(combinedCoastV, combinedCoastF, combinedCoeff.A, combinedCoeff.B);
+                    combinedFitOK = fitTotalDragAB(combinedCoastV, combinedCoastF, combinedCoeff.A, combinedCoeff.B);
                     combinedCoeff.C = 0.0;
                 } else {
-                    combinedFitOK = fitRoadLoadABC(combinedCoastV, combinedCoastF, 
+                    combinedFitOK = fitTotalDragABC(combinedCoastV, combinedCoastF, 
                                                   combinedCoeff.A, combinedCoeff.B, combinedCoeff.C);
                 }
                 combinedCoeff.numPoints = combinedCoastV.size();
@@ -6118,9 +6241,9 @@ CarData currentCar;
                          << combinedCoeff.C << "*v^2\n";
                 }
 
-                writeCoastdownComparison(currentCar.roadLoad, newCoeff, combinedCoeff);
+                writeCoastdownComparison(currentCar.totalDrag, newCoeff, combinedCoeff);
 
-                cout << "\nWhich road load should be saved?\n";
+                cout << "\nWhich total drag should be saved?\n";
                 cout << "1 - Keep OLD fit\n";
                 cout << "2 - Use NEW fit only\n";
                 cout << "3 - Use COMBINED fit (recommended)\n";
@@ -6131,33 +6254,33 @@ CarData currentCar;
 
                 if (fitChoice == 2) {
                     A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
-                    currentCar.roadLoad = newCoeff;
+                    currentCar.totalDrag = newCoeff;
                     currentCar.coastdownSpeeds = allFilesCoastV;
                     currentCar.coastdownForces = allFilesCoastF;
                 } else if (fitChoice == 3 && combinedFitOK) {
                     A = combinedCoeff.A; B = combinedCoeff.B; C = combinedCoeff.C;
-                    currentCar.roadLoad = combinedCoeff;
+                    currentCar.totalDrag = combinedCoeff;
                     currentCar.coastdownSpeeds = combinedCoastV;
                     currentCar.coastdownForces = combinedCoastF;
                 }
             } else {
                 if (newFitOK) {
                     A = newCoeff.A; B = newCoeff.B; C = newCoeff.C;
-                    currentCar.roadLoad = newCoeff;
+                    currentCar.totalDrag = newCoeff;
                     currentCar.coastdownSpeeds = allFilesCoastV;
                     currentCar.coastdownForces = allFilesCoastF;
                 }
             }
         } else {
-            if (isNewCar || currentCar.roadLoad.numPoints == 0) {
+            if (isNewCar || currentCar.totalDrag.numPoints == 0) {
                 cout << "WARNING: Not enough coastdown data. Using A=B=C=0.\n";
                 A = B = C = 0;
             } else {
-                cout << "Using stored road load coefficients.\n";
+                cout << "Using stored total drag coefficients.\n";
             }
         }
 
-        cout << "\nFinal road load: F = " << A << " + " << B << "*v + " << C << "*v^2\n";
+        cout << "\nFinal total drag: F = " << A << " + " << B << "*v + " << C << "*v^2\n";
         
         if (USE_ROTATIONAL_INERTIA) {
             cout << "Using equivalent mass m_eq = " << (VEHICLE_MASS_KG * (1.0 + ROT_MASS_FRAC)) 
@@ -6195,7 +6318,7 @@ CarData currentCar;
         ofstream outOptSlipRLSpeed(OUT_OPT_SLIP_RL_VS_SPEED_FILE);
 
         outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_loaded_radius,"
-                   << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_road_N,Fx_est_N\n";
+                   << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_total_drag_N,Fx_est_N\n";
 
         int totalWotAccepted = 0;
 
@@ -6296,14 +6419,14 @@ CarData currentCar;
                     }
                 }
 
-                // Calculate road load and longitudinal force
-                double Froad;
+                // Calculate total drag and longitudinal force
+                double Ftotal_drag;
                 if (USE_KNOWN_DRAG) {
-                    Froad = A + B * vF + calcDragForce(vF);
+                    Ftotal_drag = A + B * vF + calcDragForce(vF);
                 } else {
-                    Froad = A + B * vF + C * vF * vF;
+                    Ftotal_drag = A + B * vF + C * vF * vF;
                 }
-                double Fx = m_analysis * ax + Froad;
+                double Fx = m_analysis * ax + Ftotal_drag;
 
                 // Write sample to output
                 string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
@@ -6311,7 +6434,7 @@ CarData currentCar;
                    << (ax / G_MPS2) << "," << vF << "," << vR << ","
                    << slipRel << "," << slipRL << ","
                    << fzF << "," << fzR << "," << rf << "," << rr << ","
-                   << Froad << "," << Fx << "\n";
+                   << Ftotal_drag << "," << Fx << "\n";
 
                 // Check if sample meets basic WOT criteria
                 bool meetsWotCriteria = (fd.tps[i] >= TPS_WOT_MIN) && 
@@ -6457,7 +6580,7 @@ CarData currentCar;
                 // =========================
                 // BRAKE SLIP ANALYSIS (per wheel with event segmentation and state machine)
                 // =========================
-                // CRITICAL: Uses filtered reference speed from GPS + wheel + integrated ax
+                // CRITICAL: Uses filtered reference speed from GPS/Racebox + wheel + integrated ax
 
                 if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds && i > 0) {
                     double dt = fd.t_s[i] - fd.t_s[i-1];
@@ -6466,8 +6589,16 @@ CarData currentCar;
                     double brakeFrontPress = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
                     double brakeRearPress = (i < fd.brake_rear.size()) ? fd.brake_rear[i] : 0.0;
 
-                    // Get GPS speed for reference filter
-                    double vGPS = (i < fd.gps_speed_kph.size()) ? fd.gps_speed_kph[i] : 0.0;
+                    // Select reference speed source based on configuration
+                    double vRef_source;
+                    if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && fd.hasRaceboxSpeed && i < fd.racebox_speed_kph.size()) {
+                        vRef_source = fd.racebox_speed_kph[i];
+                    } else if (fd.hasGPSSpeed && i < fd.gps_speed_kph.size()) {
+                        vRef_source = fd.gps_speed_kph[i];
+                    } else {
+                        // Fallback: use front wheel speed average
+                        vRef_source = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);
+                    }
 
                     // CRITICAL FIX: Compute omega from NOMINAL radius (not loaded radius)
                     // This prevents corrupting dω/dt with radius changes
@@ -6483,12 +6614,12 @@ CarData currentCar;
                     double omegaRR = (vRR * KPH_TO_MPS) / R_NOMINAL_M;
 
                     // Compute slip ratios for filter (to detect locked wheels)
-                    double vRef_mps = vGPS * KPH_TO_MPS;
+                    double vRef_mps = vRef_source * KPH_TO_MPS;
                     double slipFL_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFL * R_NOMINAL_M) / vRef_mps) : 0.0;
                     double slipFR_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFR * R_NOMINAL_M) / vRef_mps) : 0.0;
 
-                    // Update reference speed filter (blends GPS, wheel, integrated accel)
-                    double vRef_filtered = refSpeedFilter.update(vGPS, ax, dt, 
+                    // Update reference speed filter (blends GPS/Racebox, wheel, integrated accel)
+                    double vRef_filtered = refSpeedFilter.update(vRef_source, ax, dt, 
                                                                   vFL, vFR, 
                                                                   slipFL_prelim, slipFR_prelim);
 
@@ -6497,7 +6628,7 @@ CarData currentCar;
                     double maxPressure = max(brakeFrontPress, brakeRearPress);
 
                     bool isBraking = (maxPressure > BRAKE_PRESSURE_ON_THRESHOLD) &&
-                                     (vGPS >= BRAKE_STATE_MIN_SPEED) &&
+                                     (vRef_source >= BRAKE_STATE_MIN_SPEED) &&
                                      (ax < BRAKE_MIN_DECEL);
 
                     // fzF, fzR, rf, rr already calculated above for WOT
@@ -6536,7 +6667,7 @@ CarData currentCar;
                             double fxFL = eventFL.rls.mu * fzFL_wheel;
 
                             // Add to event buffer
-                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vGPS, brakeFrontPress);
+                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRef_source, brakeFrontPress);
                         }
                     } else if (eventFL.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         // End event
@@ -6560,7 +6691,7 @@ CarData currentCar;
                             double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRef_filtered;
                             double fxFR = eventFR.rls.mu * fzFR_wheel;
 
-                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vGPS, brakeFrontPress);
+                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRef_source, brakeFrontPress);
                         }
                     } else if (eventFR.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -6583,7 +6714,7 @@ CarData currentCar;
                             double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRef_filtered;
                             double fxRL = eventRL.rls.mu * fzRL_wheel;
 
-                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vGPS, brakeRearPress);
+                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRef_source, brakeRearPress);
                         }
                     } else if (eventRL.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -6606,7 +6737,7 @@ CarData currentCar;
                             double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRef_filtered;
                             double fxRR = eventRR.rls.mu * fzRR_wheel;
 
-                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vGPS, brakeRearPress);
+                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRef_source, brakeRearPress);
                         }
                     } else if (eventRR.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         eventRR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
