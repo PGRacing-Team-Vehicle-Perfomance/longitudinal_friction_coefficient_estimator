@@ -87,23 +87,19 @@ namespace fs = std::filesystem;
 // =========================
 // BRAKE SLIP ANALYSIS CONFIGURATION
 // =========================
+// Main switch: enable/disable entire brake slip analysis module
 #define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
 
-// Brake detection thresholds
-#define BRAKE_MIN_PRESSURE           1.0       // Minimum brake pressure (bar) to consider as braking
-#define BRAKE_MIN_SPEED              5.0      // Minimum speed (km/h) for brake analysis
-#define BRAKE_MIN_DECEL              -2.0      // Minimum deceleration (m/s2) for valid braking
-
 // Wheel rotational inertia (kg*m2)
-#define WHEEL_INERTIA_FRONT          0.85      // Front wheel rotational inertia IR (typical for racing)
-#define WHEEL_INERTIA_REAR           0.85      // Rear wheel rotational inertia IR
+#define WHEEL_INERTIA_FRONT          0.35      // Front wheel rotational inertia IR (typical for racing)
+#define WHEEL_INERTIA_REAR           0.35      // Rear wheel rotational inertia IR
 
 // Brake system constants (for torque calculation)
-#define BRAKE_MU_PAD                 0.45      // Brake pad friction coefficient
-#define BRAKE_PISTON_AREA_FRONT      0.0018    // Front brake piston area (m2)
-#define BRAKE_PISTON_AREA_REAR       0.0018    // Rear brake piston area (m2)
-#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.088      // Front brake disc effective radius (m)
-#define BRAKE_EFFECTIVE_RADIUS_REAR  0.085     // Rear brake disc effective radius (m)
+#define BRAKE_MU_PAD                 0.5      // Brake pad friction coefficient
+#define BRAKE_PISTON_AREA_FRONT      0.0019625    // Front brake piston area (m2)
+#define BRAKE_PISTON_AREA_REAR       0.00098125    // Rear brake piston area (m2)
+#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.0755      // Front brake disc effective radius (m)
+#define BRAKE_EFFECTIVE_RADIUS_REAR  0.072     // Rear brake disc effective radius (m)
 
 // RLS algorithm initialization
 #define RLS_INITIAL_MU               0.8       // Initial friction coefficient estimate
@@ -130,14 +126,15 @@ namespace fs = std::filesystem;
 #define BRAKE_DPDT_ON_THRESHOLD      5.0       // dp/dt to detect apply phase (bar/s)
 #define BRAKE_DPDT_OFF_THRESHOLD     -5.0      // dp/dt to detect release phase (bar/s)
 #define BRAKE_DPDT_HOLD_BAND         3.0       // dp/dt band for hold detection (bar/s)
-#define BRAKE_STATE_MIN_SPEED        5.0       // Minimum speed to continue event (km/h)
+#define BRAKE_STATE_MIN_SPEED        15.0      // Minimum speed to continue event (km/h)
 
 // Export options: which brake phases to include in analysis
 // Bit flags: 0x1=Apply, 0x2=Hold, 0x4=Release (can combine, e.g., 0x3=Apply+Hold)
 #define BRAKE_EXPORT_PHASES          0x3       // Default: export all phases (0x1 | 0x2 | 0x4)
 
 // Reference speed filter for brake slip analysis
-#define USE_BRAKE_REFERENCE_FILTER   0         // 1 = use complementary filter, 0 = use GPS only
+// OPTIONAL: Enable complementary filter (GPS + wheel + integrated accel) vs GPS-only
+#define USE_BRAKE_REFERENCE_FILTER   1         // 1 = use complementary filter, 0 = use GPS only
 #define BRAKE_FILTER_GPS_WEIGHT      0.5       // Weight for GPS (low freq truth)
 #define BRAKE_FILTER_WHEEL_WEIGHT    0.1       // Weight for non-slipping wheel (when valid)
 #define BRAKE_FILTER_ACCEL_WEIGHT    0.4       // Weight for integrated acceleration
@@ -166,9 +163,9 @@ namespace fs = std::filesystem;
 #define GPS_DELAY_MIN_SAMPLES         250         // Minimum samples for delay estimation
 
 // Racebox speed configuration
+// OPTIONAL: Use speed_racebox instead of GPS speed for brake reference velocity
+// Both are delay-corrected and interpolated identically
 #define USE_RACEBOX_SPEED_FOR_BRAKE_REF 1        // 1 = use speed_racebox for brake analysis, 0 = use GPS speed
-                                                  // speed_racebox is delay-corrected and interpolated like GPS speed
-                                                  // In time sync tool: shifted together with racebox sensors OR separately
 
 // =========================
 // Gear Change Filtering Configuration
@@ -255,15 +252,15 @@ struct CarData {
 
     // OLD METHOD: velocity-based slip ratio (v_rear/v_front - 1)
     vector<double> slipRelSamples_slip;    // slip ratio values
-    vector<double> slipRelSamples_Fx;      // corresponding Fx values
+    vector<double> slipRelSamples_Fx;      // corresponding Fx values (PER-TIRE, rear axle)
     vector<double> slipRelSamples_speed;   // corresponding speed values
-    vector<double> slipRelSamples_Fz;      // corresponding Fz values (rear axle)
+    vector<double> slipRelSamples_Fz;      // corresponding Fz values (PER-TIRE, rear axle)
 
     // NEW METHOD: loaded radius slip ratio (omega_rear*R_l_rear / omega_front*R_l_front - 1)
     vector<double> slipRLSamples_slip;     // slip ratio values (loaded radius method)
-    vector<double> slipRLSamples_Fx;       // corresponding Fx values
+    vector<double> slipRLSamples_Fx;       // corresponding Fx values (PER-TIRE, rear axle)
     vector<double> slipRLSamples_speed;    // corresponding speed values
-    vector<double> slipRLSamples_Fz;       // corresponding Fz values (rear axle)
+    vector<double> slipRLSamples_Fz;       // corresponding Fz values (PER-TIRE, rear axle)
     vector<double> slipRLSamples_ax;       // corresponding ax values (longitudinal acceleration)
 
     // BRAKE SLIP ANALYSIS: per-wheel brake data
@@ -2969,7 +2966,7 @@ void generateComparisonPlot(const CarData& car1, const CarData& car2,
     outputFile.replace(outputFile.find(".py"), 3, ".png");
     
     string methodLabel = (method == OLD_METHOD) ? "" : " (Loaded Radius)";
-    string yLabel = (type == MU_VS_SLIP) ? "Friction Coefficient mu [-]" : "Longitudinal Force Fx [N]";
+    string yLabel = (type == MU_VS_SLIP) ? "Friction Coefficient mu [-]" : "Longitudinal Force Fx [N per tire]";
     string xLabel = "Slip Ratio" + methodLabel;
     string plotTitle = ((type == MU_VS_SLIP) ? "mu (Fx/Fz)" : "Fx") + string(" vs Slip") + methodLabel + " Comparison - All Speeds";
     
@@ -4102,17 +4099,15 @@ void generate3DScatterPlot(const vector<vector<double>>& sumFx, const vector<vec
                            int nSpeedBins, int nRelBins, const string& carName,
                            const vector<double>& rawSpeeds, const vector<double>& rawSlips, 
                            const vector<double>& rawFx) {
-    
-    // Ensure unified data exists
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        cout << "Exporting unified data file...\n";
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRelSamples_slip = rawSlips;
-        tempCar.slipRelSamples_Fx = rawFx;
-        tempCar.slipRelSamples_speed = rawSpeeds;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    cout << "Exporting unified data file...\n";
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRelSamples_slip = rawSlips;
+    tempCar.slipRelSamples_Fx = rawFx;
+    tempCar.slipRelSamples_speed = rawSpeeds;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])";
     createUnified3DPlot("plot_3d_scatter_fx_speed_slip.py",
@@ -4129,17 +4124,15 @@ void generate3DMuScatterPlot(const string& carName,
     const vector<double>& rawSpeeds, const vector<double>& rawSlips,
     const vector<double>& rawFx, const vector<double>& rawFz) {
 
-    // Ensure unified data exists
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        cout << "Exporting unified data file...\n";
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRelSamples_slip = rawSlips;
-        tempCar.slipRelSamples_Fx = rawFx;
-        tempCar.slipRelSamples_speed = rawSpeeds;
-        tempCar.slipRelSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    cout << "Exporting unified data file...\n";
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRelSamples_slip = rawSlips;
+    tempCar.slipRelSamples_Fx = rawFx;
+    tempCar.slipRelSamples_speed = rawSpeeds;
+    tempCar.slipRelSamples_Fz = rawFz;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_relative']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])";
     createUnified3DPlot("plot_3d_scatter_mu_speed_slip.py",
@@ -4162,15 +4155,14 @@ void exportUnifiedPlotData(const CarData& car);
 void generate3DScatterPlotRL(const string& carName,
                               const vector<double>& rawSpeeds, const vector<double>& rawSlips,
                               const vector<double>& rawFx) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_speed = rawSpeeds;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_speed = rawSpeeds;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fx_N'])";
     createUnified3DPlot("plot_3d_scatter_fx_speed_slip_loaded_radius.py",
@@ -4185,16 +4177,15 @@ void generate3DScatterPlotRL(const string& carName,
 void generate3DMuScatterPlotRL(const string& carName,
                                 const vector<double>& rawSpeeds, const vector<double>& rawSlips,
                                 const vector<double>& rawFx, const vector<double>& rawFz) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_speed = rawSpeeds;
-        tempCar.slipRLSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_speed = rawSpeeds;
+    tempCar.slipRLSamples_Fz = rawFz;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['speed_kph'])";
     createUnified3DPlot("plot_3d_scatter_mu_speed_slip_loaded_radius.py",
@@ -4209,15 +4200,14 @@ void generate3DMuScatterPlotRL(const string& carName,
 void generate3DSlipFxFzRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_Fz = rawFz;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['Fx_N']) & np.isfinite(df['Fz_N'])";
     createUnified3DPlot("plot_3d_slip_fx_fz_loaded_radius.py",
@@ -4232,15 +4222,14 @@ void generate3DSlipFxFzRL(const string& carName,
 void generate3DSlipMuFzRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_Fz = rawFz;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['Fz_N'])";
     createUnified3DPlot("plot_3d_slip_mu_fz_loaded_radius.py",
@@ -4255,15 +4244,14 @@ void generate3DSlipMuFzRL(const string& carName,
 void generate3DSlipFxAxRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawAx) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_ax = rawAx;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_ax = rawAx;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['Fx_N']) & np.isfinite(df['ax_mps2'])";
     createUnified3DPlot("plot_3d_slip_fx_ax_loaded_radius.py",
@@ -4278,16 +4266,15 @@ void generate3DSlipFxAxRL(const string& carName,
 void generate3DSlipMuAxRL(const string& carName,
                           const vector<double>& rawSlips, const vector<double>& rawFx, 
                           const vector<double>& rawFz, const vector<double>& rawAx) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_Fz = rawFz;
-        tempCar.slipRLSamples_ax = rawAx;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_Fz = rawFz;
+    tempCar.slipRLSamples_ax = rawAx;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['mu']) & np.isfinite(df['ax_mps2'])";
     createUnified3DPlot("plot_3d_slip_mu_ax_loaded_radius.py",
@@ -4302,16 +4289,15 @@ void generate3DSlipMuAxRL(const string& carName,
 void generate3DSlipSpeedFzRL(const string& carName,
                               const vector<double>& rawSlips, const vector<double>& rawSpeeds,
                               const vector<double>& rawFz, const vector<double>& rawFx) {
-    
-    if (!fs::exists(UNIFIED_DATA_FILE)) {
-        CarData tempCar;
-        tempCar.name = carName;
-        tempCar.slipRLSamples_slip = rawSlips;
-        tempCar.slipRLSamples_speed = rawSpeeds;
-        tempCar.slipRLSamples_Fx = rawFx;
-        tempCar.slipRLSamples_Fz = rawFz;
-        exportUnifiedPlotData(tempCar);
-    }
+
+    // ALWAYS regenerate unified data to ensure fresh per-tire values
+    CarData tempCar;
+    tempCar.name = carName;
+    tempCar.slipRLSamples_slip = rawSlips;
+    tempCar.slipRLSamples_speed = rawSpeeds;
+    tempCar.slipRLSamples_Fx = rawFx;
+    tempCar.slipRLSamples_Fz = rawFz;
+    exportUnifiedPlotData(tempCar);
     
     string filterMask = "mask = np.isfinite(df['slip_loaded_radius']) & np.isfinite(df['speed_kph']) & np.isfinite(df['Fz_N']) & np.isfinite(df['Fx_N'])";
     createUnified3DPlot("plot_3d_slip_speed_fz_loaded_radius.py",
@@ -4349,13 +4335,13 @@ void exportUnifiedPlotData(const CarData& car) {
     //   speed_kph: vehicle speed (km/h)
     //   slip_relative: OLD method slip ratio = (v_rear/v_front - 1)
     //   slip_loaded_radius: NEW method slip ratio = (omega_rear*R_rear)/(omega_front*R_front) - 1
-    //   Fx_N: longitudinal force (N)
-    //   Fz_N: vertical load on rear axle (N)
+    //   Fx_N: longitudinal force per tire (N) - REAR AXLE, SINGLE TIRE
+    //   Fz_N: vertical load per tire (N) - REAR AXLE, SINGLE TIRE
     //   ax_mps2: longitudinal acceleration (m/s^2)
-    //   mu: friction coefficient = Fx/Fz
+    //   mu: friction coefficient = Fx/Fz (both per-tire, consistent units)
     //   omega_*: wheel angular velocities (rad/s)
     //   R_eff_*: effective tire radii under load (m)
-    //   longitudinal_stiffness_N: tire longitudinal stiffness dFx/dslip (N)
+    //   longitudinal_stiffness_N: tire longitudinal stiffness dFx/dslip (N per tire)
     csv << "speed_kph,slip_relative,slip_loaded_radius,Fx_N,Fz_N,ax_mps2,mu,";
     csv << "omega_front_rad_s,omega_rear_rad_s,R_eff_front_m,R_eff_rear_m,";
     csv << "longitudinal_stiffness_N\n";
@@ -4368,9 +4354,10 @@ void exportUnifiedPlotData(const CarData& car) {
     
     // First pass: OLD method samples
     for (size_t i = 0; i < car.slipRelSamples_slip.size(); i++) {
-        double speed = car.slipRelSamples_speed[i];
+        // Bounds checking for all arrays
+        double speed = (i < car.slipRelSamples_speed.size()) ? car.slipRelSamples_speed[i] : 0.0;
         double slip_rel = car.slipRelSamples_slip[i];
-        double Fx = car.slipRelSamples_Fx[i];
+        double Fx = (i < car.slipRelSamples_Fx.size()) ? car.slipRelSamples_Fx[i] : 0.0;
         double Fz = (i < car.slipRelSamples_Fz.size()) ? car.slipRelSamples_Fz[i] : 0.0;
         
         if (!isfinite(speed) || !isfinite(slip_rel) || !isfinite(Fx)) continue;
@@ -4408,9 +4395,10 @@ void exportUnifiedPlotData(const CarData& car) {
     
     // Second pass: NEW method samples (loaded radius)
     for (size_t i = 0; i < car.slipRLSamples_slip.size(); i++) {
-        double speed = car.slipRLSamples_speed[i];
+        // Bounds checking for all arrays
+        double speed = (i < car.slipRLSamples_speed.size()) ? car.slipRLSamples_speed[i] : 0.0;
         double slip_rl = car.slipRLSamples_slip[i];
-        double Fx = car.slipRLSamples_Fx[i];
+        double Fx = (i < car.slipRLSamples_Fx.size()) ? car.slipRLSamples_Fx[i] : 0.0;
         double Fz = (i < car.slipRLSamples_Fz.size()) ? car.slipRLSamples_Fz[i] : 0.0;
         double ax = (i < car.slipRLSamples_ax.size()) ? car.slipRLSamples_ax[i] : 0.0;
         
@@ -4469,15 +4457,15 @@ vector<DataChannel> getAvailableDataChannels() {
     channels.push_back(DataChannel("speed_kph", "km/h", "Vehicle speed"));
     channels.push_back(DataChannel("slip_relative", "-", "Slip ratio (velocity method)"));
     channels.push_back(DataChannel("slip_loaded_radius", "-", "Slip ratio (loaded radius method)"));
-    channels.push_back(DataChannel("Fx_N", "N", "Longitudinal force"));
-    channels.push_back(DataChannel("Fz_N", "N", "Vertical load (rear axle)"));
+    channels.push_back(DataChannel("Fx_N", "N", "Longitudinal force (per tire)"));
+    channels.push_back(DataChannel("Fz_N", "N", "Vertical load (per tire)"));
     channels.push_back(DataChannel("ax_mps2", "m/s2", "Longitudinal acceleration"));
-    channels.push_back(DataChannel("mu", "-", "Friction coefficient (Fx/Fz)"));
+    channels.push_back(DataChannel("mu", "-", "Friction coefficient (Fx/Fz, both per-tire)"));
     channels.push_back(DataChannel("omega_front_rad_s", "rad/s", "Front wheel angular velocity"));
     channels.push_back(DataChannel("omega_rear_rad_s", "rad/s", "Rear wheel angular velocity"));
     channels.push_back(DataChannel("R_eff_front_m", "m", "Front effective tire radius"));
     channels.push_back(DataChannel("R_eff_rear_m", "m", "Rear effective tire radius"));
-    channels.push_back(DataChannel("longitudinal_stiffness_N", "N", "Tire longitudinal stiffness (dFx/dslip)"));
+    channels.push_back(DataChannel("longitudinal_stiffness_N", "N", "Tire longitudinal stiffness dFx/dslip (per tire)"));
     
     return channels;
 }
@@ -6318,7 +6306,7 @@ CarData currentCar;
         ofstream outOptSlipRLSpeed(OUT_OPT_SLIP_RL_VS_SPEED_FILE);
 
         outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_loaded_radius,"
-                   << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_total_drag_N,Fx_est_N\n";
+                   << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_total_drag_N,Fx_est_per_tire_N\n";
 
         int totalWotAccepted = 0;
 
@@ -6428,7 +6416,15 @@ CarData currentCar;
                 }
                 double Fx = m_analysis * ax + Ftotal_drag;
 
-                // Write sample to output
+                // CRITICAL: Convert to per-tire force (rear axle has 2 wheels)
+                // This ensures consistent per-tire storage for both Fx and Fz
+                Fx = Fx / 2.0;
+
+                // CRITICAL: Convert fzR to per-tire load for consistent storage
+                // WOT data stores PER-TIRE values for both Fx and Fz
+                double fzR_per_tire = fzR / 2.0;
+
+                // Write sample to output (NOTE: Fz values here are still AXLE loads for visualization)
                 string shortFilename = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
                 outSamples << shortFilename << "," << fd.t_s[i] << "," << fd.tps[i] << ","
                    << (ax / G_MPS2) << "," << vF << "," << vR << ","
@@ -6447,14 +6443,14 @@ CarData currentCar;
                     if (GEAR_CHANGE_FILTER_MODE_WOT == 2 && (fd.hasGearChangeTime || fd.hasGear)) {
                         // AUTO MODE with FAIL-SAFE: Use retrospective filter
                         size_t potentialIdx = potentialSamples.size();
-                        
-                        // Store sample temporarily
+
+                        // Store sample temporarily (with PER-TIRE Fz)
                         PotentialSample ps;
                         ps.slipRel = slipRel;
                         ps.slipRL = slipRL;
                         ps.fx = Fx;
                         ps.speed = vF;
-                        ps.fz = fzR;
+                        ps.fz = fzR_per_tire;  // Store per-tire load
                         ps.ax = ax;
                         ps.hasSlipRel = isfinite(slipRel);
                         ps.hasSlipRL = isfinite(slipRL);
@@ -6474,13 +6470,13 @@ CarData currentCar;
                         // Process released samples
                         for (size_t releasedIdx : released) {
                             const auto& releasedSample = potentialSamples[releasedIdx];
-                            
-                            // OLD method
+
+                            // OLD method - store PER-TIRE values
                             if (releasedSample.hasSlipRel) {
                                 fileWotSlipRel.push_back(releasedSample.slipRel);
                                 fileWotFx.push_back(releasedSample.fx);
                                 fileWotSpeed.push_back(releasedSample.speed);
-                                fileWotFz.push_back(releasedSample.fz);
+                                fileWotFz.push_back(releasedSample.fz);  // Already per-tire
                                 fileWotAx.push_back(releasedSample.ax);
                                 totalWotAccepted++;
                                 
@@ -6497,12 +6493,12 @@ CarData currentCar;
                                 }
                             }
                             
-                            // NEW loaded radius method - store complete sample data
+                            // NEW loaded radius method - store PER-TIRE values
                             if (releasedSample.hasSlipRL) {
                                 fileWotSlipRL.push_back(releasedSample.slipRL);
                                 fileWotFxRL.push_back(releasedSample.fx);
                                 fileWotSpeedRL.push_back(releasedSample.speed);
-                                fileWotFzRL.push_back(releasedSample.fz);
+                                fileWotFzRL.push_back(releasedSample.fz);  // Already per-tire
                                 fileWotAxRL.push_back(releasedSample.ax);
                                 
                                 // Add to 2D grid - NEW method
@@ -6533,12 +6529,12 @@ CarData currentCar;
                         );
                         
                         if (!rejectGear) {
-                            // OLD method
+                            // OLD method - store PER-TIRE values
                             if (isfinite(slipRel)) {
                                 fileWotSlipRel.push_back(slipRel);
                                 fileWotFx.push_back(Fx);
                                 fileWotSpeed.push_back(vF);
-                                fileWotFz.push_back(fzR);
+                                fileWotFz.push_back(fzR_per_tire);  // Store per-tire load
                                 fileWotAx.push_back(ax);
                                 totalWotAccepted++;
 
@@ -6554,12 +6550,12 @@ CarData currentCar;
                                 }
                             }
 
-                            // NEW loaded radius method - store complete sample data
+                            // NEW loaded radius method - store PER-TIRE values
                             if (isfinite(slipRL)) {
                                 fileWotSlipRL.push_back(slipRL);
                                 fileWotFxRL.push_back(Fx);
                                 fileWotSpeedRL.push_back(vF);
-                                fileWotFzRL.push_back(fzR);
+                                fileWotFzRL.push_back(fzR_per_tire);  // Store per-tire load
                                 fileWotAxRL.push_back(ax);
                                 
                                 // Add to combined 2D grid - NEW method
@@ -6623,13 +6619,8 @@ CarData currentCar;
                                                                   vFL, vFR, 
                                                                   slipFL_prelim, slipFR_prelim);
 
-                    // Detect braking condition using state machine logic
-                    // Maximum of front/rear pressure for event detection
-                    double maxPressure = max(brakeFrontPress, brakeRearPress);
-
-                    bool isBraking = (maxPressure > BRAKE_PRESSURE_ON_THRESHOLD) &&
-                                     (vRef_source >= BRAKE_STATE_MIN_SPEED) &&
-                                     (ax < BRAKE_MIN_DECEL);
+                    // Check if speed dropped too low to continue brake analysis
+                    bool speedTooLow = (vRef_source < BRAKE_STATE_MIN_SPEED);
 
                     // fzF, fzR, rf, rr already calculated above for WOT
                     // CRITICAL FIX: Use these consistent axle loads for ALL brake calculations
@@ -6649,7 +6640,7 @@ CarData currentCar;
                     // Process each wheel with state machine
 
                     // FL (Front Left)
-                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD && !speedTooLow) {
                         // Update state machine
                         if (!eventFL.wasBraking) {
                             eventFL.startNewEvent(fd.t_s[i], brakeFrontPress);
@@ -6669,15 +6660,15 @@ CarData currentCar;
                             // Add to event buffer
                             eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRef_source, brakeFrontPress);
                         }
-                    } else if (eventFL.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
-                        // End event
+                    } else if (eventFL.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
+                        // End event (pressure dropped OR speed too low)
                         eventFL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, 
                                         brakeSpeedFL, brakePressureFL);
                     }
 
                     // FR (Front Right)
-                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                    if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD && !speedTooLow) {
                         if (!eventFR.wasBraking) {
                             eventFR.startNewEvent(fd.t_s[i], brakeFrontPress);
                         } else {
@@ -6693,14 +6684,14 @@ CarData currentCar;
 
                             eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRef_source, brakeFrontPress);
                         }
-                    } else if (eventFR.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                    } else if (eventFR.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, 
                                         brakeSpeedFR, brakePressureFR);
                     }
 
                     // RL (Rear Left)
-                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD && !speedTooLow) {
                         if (!eventRL.wasBraking) {
                             eventRL.startNewEvent(fd.t_s[i], brakeRearPress);
                         } else {
@@ -6716,14 +6707,14 @@ CarData currentCar;
 
                             eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRef_source, brakeRearPress);
                         }
-                    } else if (eventRL.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                    } else if (eventRL.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, 
                                         brakeSpeedRL, brakePressureRL);
                     }
 
                     // RR (Rear Right)
-                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD) {
+                    if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD && !speedTooLow) {
                         if (!eventRR.wasBraking) {
                             eventRR.startNewEvent(fd.t_s[i], brakeRearPress);
                         } else {
@@ -6739,7 +6730,8 @@ CarData currentCar;
 
                             eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRef_source, brakeRearPress);
                         }
-                    } else if (eventRR.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                    } else if (eventRR.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
+                        // End event (pressure dropped OR speed too low)
                         eventRR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, 
                                         brakeSpeedRR, brakePressureRR);
@@ -6776,13 +6768,13 @@ CarData currentCar;
                                         vector<size_t> remaining = wotGearFilter.flushRemaining();
                                         for (size_t idx : remaining) {
                     const auto& sample = potentialSamples[idx];
-                    
-                    // OLD method
+
+                    // OLD method - PER-TIRE values
                     if (sample.hasSlipRel) {
                         fileWotSlipRel.push_back(sample.slipRel);
                         fileWotFx.push_back(sample.fx);
                         fileWotSpeed.push_back(sample.speed);
-                        fileWotFz.push_back(sample.fz);
+                        fileWotFz.push_back(sample.fz);  // Already per-tire
                         fileWotAx.push_back(sample.ax);
                         totalWotAccepted++;
                         
@@ -6800,12 +6792,12 @@ CarData currentCar;
                         }
                     }
                     
-                    // NEW loaded radius method - store complete sample data
+                    // NEW loaded radius method - PER-TIRE values
                     if (sample.hasSlipRL) {
                         fileWotSlipRL.push_back(sample.slipRL);
                         fileWotFxRL.push_back(sample.fx);
                         fileWotSpeedRL.push_back(sample.speed);
-                        fileWotFzRL.push_back(sample.fz);
+                        fileWotFzRL.push_back(sample.fz);  // Already per-tire
                         fileWotAxRL.push_back(sample.ax);
                         
                         // Add to 2D grid - NEW method
@@ -7039,7 +7031,7 @@ CarData currentCar;
     }
 
     // Optimal slip vs speed (OLD method)
-    outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_N,count_at_opt\n";
+    outOptSlipSpeed << "speed_bin_center_kph,optimal_slip_rel,mean_Fx_at_opt_per_tire_N,count_at_opt\n";
     for (int vb = 0; vb < nSpeedBins; vb++) {
         double vCenter = SPEED_MIN_BIN + (vb + 0.5) * SPEED_BIN_W;
         double bestMean = -1e100;

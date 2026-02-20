@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Load data
-file1 = r'input_files/as-bl-19-1549_corrected_corrected.csv'
+file1 = r'input_files/ar-bl-19-1721_corrected.csv'
 df1 = pd.read_csv(file1)
 
 # Extract time column and convert from milliseconds if needed
@@ -75,6 +75,17 @@ try:
         print('Warning: No valid data for value {key="speed_gps", name="speed_gps"} from file 1')
 except Exception as e:
     print('Warning: Could not plot value {key="speed_gps", name="speed_gps"} from file 1:', str(e))
+try:
+    col1 = df1.columns[13]
+    data1 = df1[col1].values
+    # Filter out NaN and infinite values
+    mask1 = np.isfinite(data1)
+    if mask1.sum() > 0:  # Only plot if we have valid data
+        ax.plot(time1[mask1], data1[mask1], label='value {key="speed_racebox", name="speed_racebox"}', alpha=0.8, linewidth=1.5)
+    else:
+        print('Warning: No valid data for value {key="speed_racebox", name="speed_racebox"} from file 1')
+except Exception as e:
+    print('Warning: Could not plot value {key="speed_racebox", name="speed_racebox"} from file 1:', str(e))
 ax.set_ylabel('Speed [km/h]', fontweight='bold')
 ax.set_title('Wheel Speeds', fontsize=10)
 ax.grid(True, alpha=0.3)
@@ -150,7 +161,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="gyroscope_racebox_z", name="gyroscope_racebox_z"} from file 1:', str(e))
 try:
-    col1 = df1.columns[14]
+    col1 = df1.columns[15]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -161,7 +172,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="yaw_rate_front", name="yaw_rate_front"} from file 1:', str(e))
 try:
-    col1 = df1.columns[15]
+    col1 = df1.columns[16]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -215,7 +226,7 @@ ax.autoscale_view()
 axes[-1].set_xlabel('Time [s]', fontweight='bold')
 
 # Main title
-fig.suptitle('Telemetry Viewer - as-bl-19-1549_corrected_corrected.csv', fontsize=14, fontweight='bold', y=0.995)
+fig.suptitle('Telemetry Viewer - ar-bl-19-1721_corrected.csv', fontsize=14, fontweight='bold', y=0.995)
 
 plt.tight_layout(rect=[0, 0, 1, 0.99])
 plt.savefig('telemetry_plot.png', dpi=150, bbox_inches='tight')
