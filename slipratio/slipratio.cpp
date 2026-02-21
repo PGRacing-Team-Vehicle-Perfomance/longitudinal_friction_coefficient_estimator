@@ -140,6 +140,11 @@ namespace fs = std::filesystem;
 #define BRAKE_FILTER_ACCEL_WEIGHT    0.4       // Weight for integrated acceleration
 #define BRAKE_FILTER_MAX_SLIP_TRUST  1.00      // Max slip ratio to trust wheel speed
 
+// Kalman filter + RTS smoother for brake reference speed (2-pass approach)
+#define KF_SPEED_PROCESS_NOISE_MPS2  0.5       // ax uncertainty (m/s²) – sets process noise Q
+#define KF_SPEED_MEAS_NOISE_MPS      0.3       // GPS/RaceBox speed noise (m/s) – sets R
+#define KF_SPEED_INITIAL_P           10.0      // Initial state covariance (m/s)²
+
 // OPTIONAL: Coastdown filtering with brake and yaw detection
 #define USE_COASTDOWN_BRAKE_YAW_FILTER 1      // 1 = enable brake and yaw filtering
 
@@ -656,8 +661,49 @@ struct ReferenceSpeedFilter {
 };
 
 // =========================
-// Retrospective Gear Change Filter with Fail-Safe (for auto mode + fallback)
+// Kalman Filter step storage + RTS backward smoother
+// Used for 2-pass brake reference speed estimation
 // =========================
+
+struct KFStep {
+    double x_pred;  // predicted state (m/s)
+    double P_pred;  // predicted covariance
+    double x_filt;  // filtered (updated) state (m/s)
+    double P_filt;  // filtered covariance
+};
+
+// Rauch-Tung-Striebel (RTS) fixed-interval backward smoother.
+// Processes a sequence of forward-pass KF steps (history) in reverse order
+// to produce lag-free smoothed state estimates (smoothed, units: m/s).
+//
+// Algorithm (per step k = N-2 downto 0):
+//   G_k  = P_filt[k] / P_pred[k+1]                (smoother gain)
+//   x_s[k] = x_filt[k] + G_k * (x_s[k+1] - x_pred[k+1])
+//   P_s[k] = P_filt[k] + G_k² * (P_s[k+1] - P_pred[k+1])
+static void rtsSmooth(const vector<KFStep>& history, vector<double>& smoothed) {
+    int N = (int)history.size();
+    smoothed.resize(N, 0.0);
+    if (N == 0) return;
+
+    smoothed[N - 1] = history[N - 1].x_filt;
+    double Ps = history[N - 1].P_filt;
+
+    for (int k = N - 2; k >= 0; k--) {
+        double P_pred_next = history[k + 1].P_pred;
+        if (P_pred_next <= 0.0) {
+            smoothed[k] = history[k].x_filt;
+            Ps = history[k].P_filt;
+            continue;
+        }
+        double G = history[k].P_filt / P_pred_next;
+        smoothed[k] = history[k].x_filt + G * (smoothed[k + 1] - history[k + 1].x_pred);
+        Ps = history[k].P_filt + G * G * (Ps - P_pred_next);
+        Ps = max(Ps, 1e-6);  // floor to prevent numerical underflow in covariance
+        smoothed[k] = max(0.0, smoothed[k]);
+    }
+}
+
+
 struct RetrospectiveGearFilter {
     struct BufferedSample {
         size_t originalIndex;
@@ -1164,7 +1210,11 @@ string getCurrentTimestamp() {
     time_t now = time(0);
     char buf[80];
     struct tm timeinfo;
+#ifdef _WIN32
     localtime_s(&timeinfo, &now);
+#else
+    localtime_r(&now, &timeinfo);
+#endif
     strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &timeinfo);
     return string(buf);
 }
@@ -1605,7 +1655,7 @@ static vector<int> interpolateVectorInt(const vector<double>& srcTimes, const ve
 // GPS Delay Estimation (Cross-correlation)
 // =========================
 
-static double computeLagCorrelation(const vector<double>& ref, const vector<double>& target, int lag) {
+static double computeLagCorrelation(const vector<double>& ref, const vector<double>& target, int lag, bool skipSpeedGate = false) {
     if (ref.empty() || target.empty()) return -1e300;
 
     double sumRef = 0.0, sumTarget = 0.0;
@@ -1619,7 +1669,7 @@ static double computeLagCorrelation(const vector<double>& ref, const vector<doub
         double t = target[j];
 
         if (!isfinite(r) || !isfinite(t)) continue;
-        if (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH) continue;
+        if (!skipSpeedGate && (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH)) continue;
 
         sumRef += r;
         sumTarget += t;
@@ -1640,7 +1690,7 @@ static double computeLagCorrelation(const vector<double>& ref, const vector<doub
         double t = target[j];
 
         if (!isfinite(r) || !isfinite(t)) continue;
-        if (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH) continue;
+        if (!skipSpeedGate && (r < GPS_DELAY_MIN_SPEED_KPH || t < GPS_DELAY_MIN_SPEED_KPH)) continue;
 
         double dr = r - meanRef;
         double dt = t - meanTarget;
@@ -1692,7 +1742,7 @@ static int estimateGpsDelaySamples(const vector<double>& wheelSpeed,
         }
 
         for (int lag = -maxLagSamples; lag <= maxLagSamples; lag++) {
-            double corr = computeLagCorrelation(axKph, gpsAccel, lag);
+            double corr = computeLagCorrelation(axKph, gpsAccel, lag, true);  // skip speed gate: accel ≠ speed
             if (corr > bestCorr) {
                 bestCorr = corr;
                 bestLag = lag;
@@ -1783,13 +1833,16 @@ static vector<double> interpolateSparseChannel(const SparseChannel& sparse,
             result[i] = sparse.values.back();
         }
         else if (srcIdx < sparse.times.size() - 1) {
-            // Between samples - interpolate or use last value
+            // Between samples - check for gap before interpolating
             double t0 = sparse.times[srcIdx];
             double t1 = sparse.times[srcIdx + 1];
             double v0 = sparse.values[srcIdx];
             double v1 = sparse.values[srcIdx + 1];
-            
-            if (INTERPOLATION_METHOD_LINEAR) {
+
+            if (t1 - t0 > MAX_INTERPOLATION_GAP_SEC) {
+                // Gap too large: mark as invalid rather than hallucinating data
+                result[i] = NAN;
+            } else if (INTERPOLATION_METHOD_LINEAR) {
                 double frac = (t - t0) / (t1 - t0);
                 result[i] = v0 + frac * (v1 - v0);
             } else {
@@ -6343,8 +6396,84 @@ CarData currentCar;
             // Initialize brake event states (one per wheel) with event segmentation
             BrakeEventState eventFL, eventFR, eventRL, eventRR;
 
-            // Initialize reference speed filter
-            ReferenceSpeedFilter refSpeedFilter;
+            // Pass 1: KF forward pass + RTS smoother to produce smoothed reference speed
+            // This replaces the causal-only ReferenceSpeedFilter with a 2-pass approach
+            // to eliminate forward-pass lag from the brake slip reference speed.
+            vector<double> vRefSmoothed_mps(fd.t_s.size(), 0.0);
+            if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds) {
+                vector<KFStep> kfHistory;
+                kfHistory.reserve(fd.t_s.size());
+
+                double kf_x = 0.0;
+                double kf_P = KF_SPEED_INITIAL_P;
+                bool kf_initialized = false;
+                const double R_meas = KF_SPEED_MEAS_NOISE_MPS * KF_SPEED_MEAS_NOISE_MPS;
+
+                for (size_t i = 0; i < fd.t_s.size(); i++) {
+                    double dt = (i > 0) ? (fd.t_s[i] - fd.t_s[i - 1]) : (1.0 / INTERPOLATION_SAMPLE_RATE_HZ);
+                    double ax = isfinite(fd.ax_mps2[i]) ? fd.ax_mps2[i] : 0.0;
+
+                    // Select measurement: GPS/RaceBox first, then robust axle-average wheel speed
+                    double vMeas_mps = 0.0;
+                    bool hasMeas = false;
+                    if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && fd.hasRaceboxSpeed &&
+                        i < fd.racebox_speed_kph.size() && isfinite(fd.racebox_speed_kph[i])) {
+                        vMeas_mps = fd.racebox_speed_kph[i] * KPH_TO_MPS;
+                        hasMeas = true;
+                    } else if (fd.hasGPSSpeed && i < fd.gps_speed_kph.size() && isfinite(fd.gps_speed_kph[i])) {
+                        vMeas_mps = fd.gps_speed_kph[i] * KPH_TO_MPS;
+                        hasMeas = true;
+                    } else {
+                        // Fallback: use max(frontAxleAvg, rearAxleAvg) for robustness
+                        // against a single spiky wheel sensor (Issue 6 fix)
+                        double wfl = fd.wfl_kph[i], wfr = fd.wfr_kph[i];
+                        double wrl = fd.wrl_kph[i], wrr = fd.wrr_kph[i];
+                        if (isfinite(wfl) && isfinite(wfr) && isfinite(wrl) && isfinite(wrr)) {
+                            double vFront_kph = 0.5 * (wfl + wfr);
+                            double vRear_kph  = 0.5 * (wrl + wrr);
+                            vMeas_mps = max(vFront_kph, vRear_kph) * KPH_TO_MPS;
+                            hasMeas = true;
+                        }
+                    }
+
+                    if (!kf_initialized && hasMeas && vMeas_mps > 0.0) {
+                        kf_x = vMeas_mps;
+                        kf_P = KF_SPEED_INITIAL_P;
+                        kf_initialized = true;
+                    }
+
+                    KFStep step;
+                    if (!kf_initialized) {
+                        step = {0.0, KF_SPEED_INITIAL_P, 0.0, KF_SPEED_INITIAL_P};
+                        kfHistory.push_back(step);
+                        continue;
+                    }
+
+                    // Predict
+                    // dt > 0.2 s likely means a data gap; skip propagation to avoid drift
+                    double pred_dt = (dt > 0 && dt < 0.2) ? dt : 0.0;
+                    step.x_pred = max(0.0, kf_x + ax * pred_dt);
+                    double Q = KF_SPEED_PROCESS_NOISE_MPS2 * KF_SPEED_PROCESS_NOISE_MPS2 * pred_dt * pred_dt;
+                    step.P_pred = kf_P + Q;
+
+                    // Update
+                    if (hasMeas && isfinite(vMeas_mps)) {
+                        double K = step.P_pred / (step.P_pred + R_meas);
+                        step.x_filt = max(0.0, step.x_pred + K * (vMeas_mps - step.x_pred));
+                        step.P_filt = (1.0 - K) * step.P_pred;
+                    } else {
+                        step.x_filt = step.x_pred;
+                        step.P_filt = step.P_pred;
+                    }
+
+                    kf_x = step.x_filt;
+                    kf_P = step.P_filt;
+                    kfHistory.push_back(step);
+                }
+
+                // Pass 1b: RTS backward smoother
+                rtsSmooth(kfHistory, vRefSmoothed_mps);
+            }
 
             // Temporary brake data storage (per-wheel) - accumulates samples from valid events only
             vector<double> brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, brakeSpeedFL, brakePressureFL;
@@ -6576,7 +6705,8 @@ CarData currentCar;
                 // =========================
                 // BRAKE SLIP ANALYSIS (per wheel with event segmentation and state machine)
                 // =========================
-                // CRITICAL: Uses filtered reference speed from GPS/Racebox + wheel + integrated ax
+                // Pass 2: uses KF+RTS smoothed reference speed (vRefSmoothed_mps),
+                // which eliminates forward-pass lag during hard braking.
 
                 if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds && i > 0) {
                     double dt = fd.t_s[i] - fd.t_s[i-1];
@@ -6585,16 +6715,8 @@ CarData currentCar;
                     double brakeFrontPress = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
                     double brakeRearPress = (i < fd.brake_rear.size()) ? fd.brake_rear[i] : 0.0;
 
-                    // Select reference speed source based on configuration
-                    double vRef_source;
-                    if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && fd.hasRaceboxSpeed && i < fd.racebox_speed_kph.size()) {
-                        vRef_source = fd.racebox_speed_kph[i];
-                    } else if (fd.hasGPSSpeed && i < fd.gps_speed_kph.size()) {
-                        vRef_source = fd.gps_speed_kph[i];
-                    } else {
-                        // Fallback: use front wheel speed average
-                        vRef_source = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);
-                    }
+                    // Use KF+RTS smoothed reference speed (m/s) for all slip/gate calculations
+                    double vRefUsed_mps = vRefSmoothed_mps[i];
 
                     // CRITICAL FIX: Compute omega from NOMINAL radius (not loaded radius)
                     // This prevents corrupting dω/dt with radius changes
@@ -6609,18 +6731,8 @@ CarData currentCar;
                     double omegaRL = (vRL * KPH_TO_MPS) / R_NOMINAL_M;
                     double omegaRR = (vRR * KPH_TO_MPS) / R_NOMINAL_M;
 
-                    // Compute slip ratios for filter (to detect locked wheels)
-                    double vRef_mps = vRef_source * KPH_TO_MPS;
-                    double slipFL_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFL * R_NOMINAL_M) / vRef_mps) : 0.0;
-                    double slipFR_prelim = (vRef_mps > 0.1) ? (1.0 - (omegaFR * R_NOMINAL_M) / vRef_mps) : 0.0;
-
-                    // Update reference speed filter (blends GPS/Racebox, wheel, integrated accel)
-                    double vRef_filtered = refSpeedFilter.update(vRef_source, ax, dt, 
-                                                                  vFL, vFR, 
-                                                                  slipFL_prelim, slipFR_prelim);
-
-                    // Check if speed dropped too low to continue brake analysis
-                    bool speedTooLow = (vRef_source < BRAKE_STATE_MIN_SPEED);
+                    // Gate on smoothed speed (consistent with the reference used for slip)
+                    bool speedTooLow = (!isfinite(vRefUsed_mps) || (vRefUsed_mps * MPS_TO_KPH < BRAKE_STATE_MIN_SPEED));
 
                     // fzF, fzR, rf, rr already calculated above for WOT
                     // CRITICAL FIX: Use these consistent axle loads for ALL brake calculations
@@ -6637,6 +6749,9 @@ CarData currentCar;
                     double rRL = calcEffectiveRadius(fzRL_wheel);
                     double rRR = calcEffectiveRadius(fzRR_wheel);
 
+                    // Speed stored in addSample: smoothed speed in km/h (consistent with slip)
+                    double vRefUsed_kph = vRefUsed_mps * MPS_TO_KPH;
+
                     // Process each wheel with state machine
 
                     // FL (Front Left)
@@ -6652,13 +6767,12 @@ CarData currentCar;
                         updateRLS(eventFL.rls, omegaFL, dt, brakeFrontPress, fzFL_wheel, rFL, 
                                   WHEEL_INERTIA_FRONT, true);
 
-                        if (eventFL.rls.initialized) {
-                            // Use filtered reference speed for slip calculation
-                            double slipFL = 1.0 - (omegaFL * R_NOMINAL_M) / vRef_filtered;
+                        if (eventFL.rls.initialized && vRefUsed_mps > 0.1) {
+                            double slipFL = 1.0 - (omegaFL * R_NOMINAL_M) / vRefUsed_mps;
                             double fxFL = eventFL.rls.mu * fzFL_wheel;
 
-                            // Add to event buffer
-                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRef_source, brakeFrontPress);
+                            // Add to event buffer (speed column matches the reference used for slip)
+                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRefUsed_kph, brakeFrontPress);
                         }
                     } else if (eventFL.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         // End event (pressure dropped OR speed too low)
@@ -6678,11 +6792,11 @@ CarData currentCar;
                         updateRLS(eventFR.rls, omegaFR, dt, brakeFrontPress, fzFR_wheel, rFR, 
                                   WHEEL_INERTIA_FRONT, true);
 
-                        if (eventFR.rls.initialized) {
-                            double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRef_filtered;
+                        if (eventFR.rls.initialized && vRefUsed_mps > 0.1) {
+                            double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRefUsed_mps;
                             double fxFR = eventFR.rls.mu * fzFR_wheel;
 
-                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRef_source, brakeFrontPress);
+                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRefUsed_kph, brakeFrontPress);
                         }
                     } else if (eventFR.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -6701,11 +6815,11 @@ CarData currentCar;
                         updateRLS(eventRL.rls, omegaRL, dt, brakeRearPress, fzRL_wheel, rRL, 
                                   WHEEL_INERTIA_REAR, false);
 
-                        if (eventRL.rls.initialized) {
-                            double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRef_filtered;
+                        if (eventRL.rls.initialized && vRefUsed_mps > 0.1) {
+                            double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRefUsed_mps;
                             double fxRL = eventRL.rls.mu * fzRL_wheel;
 
-                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRef_source, brakeRearPress);
+                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRefUsed_kph, brakeRearPress);
                         }
                     } else if (eventRL.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -6724,11 +6838,11 @@ CarData currentCar;
                         updateRLS(eventRR.rls, omegaRR, dt, brakeRearPress, fzRR_wheel, rRR, 
                                   WHEEL_INERTIA_REAR, false);
 
-                        if (eventRR.rls.initialized) {
-                            double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRef_filtered;
+                        if (eventRR.rls.initialized && vRefUsed_mps > 0.1) {
+                            double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRefUsed_mps;
                             double fxRR = eventRR.rls.mu * fzRR_wheel;
 
-                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRef_source, brakeRearPress);
+                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRefUsed_kph, brakeRearPress);
                         }
                     } else if (eventRR.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         // End event (pressure dropped OR speed too low)
