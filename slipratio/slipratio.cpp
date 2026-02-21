@@ -430,6 +430,11 @@ struct BrakeEventState {
     // RLS convergence tracking
     int samplesSinceEventStart;  // Counter for RLS convergence filter
 
+    // Rejection counters (per-wheel, per-file)
+    int rejConvergenceCount;   // Samples dropped inside addSample (initial period + high covariance)
+    int rejShortEventCount;    // Events discarded because duration < MIN_BRAKE_EVENT_DURATION
+    int rejShortEventSamples;  // Samples lost along with short events
+
     // Temporary buffer for current event (cleared when event ends)
     vector<double> eventSlip;
     vector<double> eventMu;
@@ -441,7 +446,9 @@ struct BrakeEventState {
 
     BrakeEventState() : wasBraking(false), eventStartTime(-999.0), 
                         currentPhase(BRAKE_IDLE), pressure_prev(0.0), 
-                        samplesSinceEventStart(0) {}
+                        samplesSinceEventStart(0),
+                        rejConvergenceCount(0), rejShortEventCount(0),
+                        rejShortEventSamples(0) {}
 
     // Start new braking event (reset RLS and clear buffer)
     void startNewEvent(double timestamp, double pressure) {
@@ -544,7 +551,9 @@ struct BrakeEventState {
 
             return true;  // Event was valid and saved
         } else {
-            // Event too short - discard buffered samples
+            // Event too short or empty - discard buffered samples
+            rejShortEventCount++;
+            rejShortEventSamples += (int)eventSlip.size();
             eventSlip.clear();
             eventMu.clear();
             eventFx.clear();
@@ -563,12 +572,14 @@ struct BrakeEventState {
 
         // Skip initial samples (RLS convergence period)
         if (samplesSinceEventStart <= RLS_SKIP_INITIAL_SAMPLES) {
+            rejConvergenceCount++;
             return;  // Don't store - still converging
         }
 
         // Optional: also check covariance (P) as convergence indicator
         if (RLS_USE_COVARIANCE_FILTER) {
             if (rls.P > RLS_COVARIANCE_THRESHOLD) {
+                rejConvergenceCount++;
                 return;  // Don't store - covariance still too high (not converged)
             }
         }
@@ -6481,8 +6492,14 @@ CarData currentCar;
         if (ENABLE_BRAKE_SLIP_ANALYSIS) {
             ofstream rejLogInit(OUT_BRAKE_REJECTION_LOG, ios::trunc);
             if (rejLogInit.is_open()) {
-                rejLogInit << "# Brake slip samples rejected because v_ref < max_wheel_speed\n";
-                rejLogInit << "# Format: filename,total=N,FL=N,FR=N,RL=N,RR=N\n";
+                rejLogInit << "# Brake slip sample/event rejection log\n";
+                rejLogInit << "# Rejection reasons:\n";
+                rejLogInit << "#   vref_below_wheel  : KF v_ref < max wheel speed (physically impossible)\n";
+                rejLogInit << "#   speed_below_min   : v_ref < BRAKE_STATE_MIN_SPEED during active braking\n";
+                rejLogInit << "#   rls_not_init      : RLS not yet initialized (first sample of event)\n";
+                rejLogInit << "#   rls_convergence   : RLS convergence filter dropped sample (initial period or high P)\n";
+                rejLogInit << "#   event_too_short   : event duration < MIN_BRAKE_EVENT_DURATION\n";
+                rejLogInit << "# Per-wheel format: :FL:N:FR:N:RL:N:RR:N\n";
                 rejLogInit << "# Generated: " << getCurrentTimestamp() << "\n";
             }
         }
@@ -6702,6 +6719,12 @@ CarData currentCar;
 
             // Per-wheel counters for samples rejected due to v_ref < wheel speed
             int rejVRefFL = 0, rejVRefFR = 0, rejVRefRL = 0, rejVRefRR = 0;
+
+            // Per-wheel counters for samples rejected due to speed below BRAKE_STATE_MIN_SPEED
+            int rejSpeedLowFL = 0, rejSpeedLowFR = 0, rejSpeedLowRL = 0, rejSpeedLowRR = 0;
+
+            // Per-wheel counters for samples where RLS was not yet initialized
+            int rejRLSNotInitFL = 0, rejRLSNotInitFR = 0, rejRLSNotInitRL = 0, rejRLSNotInitRR = 0;
 
             for (size_t i = 0; i < fd.t_s.size(); i++) {
                 double ax = fd.ax_mps2[i];
@@ -6989,7 +7012,9 @@ CarData currentCar;
                         updateRLS(eventFL.rls, omegaFL, dt, brakeFrontPress, fzFL_wheel, rFL, 
                                   WHEEL_INERTIA_FRONT, true);
 
-                        if (eventFL.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
+                        if (!eventFL.rls.initialized) {
+                            rejRLSNotInitFL++;
+                        } else if (vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
                             if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
                                 // Reject: KF speed was below wheel speed – physically impossible
                                 rejVRefFL++;
@@ -7002,8 +7027,16 @@ CarData currentCar;
                                 eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRefUsed_kph, brakeFrontPress);
                             }
                         }
-                    } else if (eventFL.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
-                        // End event (pressure dropped OR speed too low)
+                    } else if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD && speedTooLow) {
+                        // Braking is active but speed is below the analysis threshold
+                        if (eventFL.wasBraking) {
+                            rejSpeedLowFL++;
+                            eventFL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                            brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL,
+                                            brakeSpeedFL, brakePressureFL);
+                        }
+                    } else if (eventFL.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        // End event (pressure dropped)
                         eventFL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipFL, brakeMuFL, brakeFxFL, brakeFzFL, 
                                         brakeSpeedFL, brakePressureFL);
@@ -7020,7 +7053,9 @@ CarData currentCar;
                         updateRLS(eventFR.rls, omegaFR, dt, brakeFrontPress, fzFR_wheel, rFR, 
                                   WHEEL_INERTIA_FRONT, true);
 
-                        if (eventFR.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
+                        if (!eventFR.rls.initialized) {
+                            rejRLSNotInitFR++;
+                        } else if (vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
                             if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
                                 rejVRefFR++;
                             } else {
@@ -7031,7 +7066,14 @@ CarData currentCar;
                                 eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRefUsed_kph, brakeFrontPress);
                             }
                         }
-                    } else if (eventFR.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
+                    } else if (brakeFrontPress > BRAKE_PRESSURE_ON_THRESHOLD && speedTooLow) {
+                        if (eventFR.wasBraking) {
+                            rejSpeedLowFR++;
+                            eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                            brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR,
+                                            brakeSpeedFR, brakePressureFR);
+                        }
+                    } else if (eventFR.wasBraking && brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, 
                                         brakeSpeedFR, brakePressureFR);
@@ -7048,7 +7090,9 @@ CarData currentCar;
                         updateRLS(eventRL.rls, omegaRL, dt, brakeRearPress, fzRL_wheel, rRL, 
                                   WHEEL_INERTIA_REAR, false);
 
-                        if (eventRL.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
+                        if (!eventRL.rls.initialized) {
+                            rejRLSNotInitRL++;
+                        } else if (vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
                             if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
                                 rejVRefRL++;
                             } else {
@@ -7059,7 +7103,14 @@ CarData currentCar;
                                 eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRefUsed_kph, brakeRearPress);
                             }
                         }
-                    } else if (eventRL.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
+                    } else if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD && speedTooLow) {
+                        if (eventRL.wasBraking) {
+                            rejSpeedLowRL++;
+                            eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                            brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL,
+                                            brakeSpeedRL, brakePressureRL);
+                        }
+                    } else if (eventRL.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
                         eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, 
                                         brakeSpeedRL, brakePressureRL);
@@ -7076,7 +7127,9 @@ CarData currentCar;
                         updateRLS(eventRR.rls, omegaRR, dt, brakeRearPress, fzRR_wheel, rRR, 
                                   WHEEL_INERTIA_REAR, false);
 
-                        if (eventRR.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
+                        if (!eventRR.rls.initialized) {
+                            rejRLSNotInitRR++;
+                        } else if (vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
                             if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
                                 rejVRefRR++;
                             } else {
@@ -7087,8 +7140,15 @@ CarData currentCar;
                                 eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRefUsed_kph, brakeRearPress);
                             }
                         }
-                    } else if (eventRR.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
-                        // End event (pressure dropped OR speed too low)
+                    } else if (brakeRearPress > BRAKE_PRESSURE_ON_THRESHOLD && speedTooLow) {
+                        if (eventRR.wasBraking) {
+                            rejSpeedLowRR++;
+                            eventRR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
+                                            brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR,
+                                            brakeSpeedRR, brakePressureRR);
+                        }
+                    } else if (eventRR.wasBraking && brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD) {
+                        // End event (pressure dropped)
                         eventRR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
                                         brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, 
                                         brakeSpeedRR, brakePressureRR);
@@ -7259,31 +7319,69 @@ CarData currentCar;
             }
         }
 
-        // --- Rejection report (v_ref < wheel speed) ---
-        int totalRejVRef = rejVRefFL + rejVRefFR + rejVRefRL + rejVRefRR;
+        // --- Rejection report (all brake rejection reasons) ---
+        int totalRejVRef       = rejVRefFL       + rejVRefFR       + rejVRefRL       + rejVRefRR;
+        int totalRejSpeedLow   = rejSpeedLowFL   + rejSpeedLowFR   + rejSpeedLowRL   + rejSpeedLowRR;
+        int totalRejRLSNotInit = rejRLSNotInitFL + rejRLSNotInitFR + rejRLSNotInitRL + rejRLSNotInitRR;
+        int totalRejConv       = eventFL.rejConvergenceCount + eventFR.rejConvergenceCount
+                                 + eventRL.rejConvergenceCount + eventRR.rejConvergenceCount;
+        int totalRejShortEvt   = eventFL.rejShortEventCount  + eventFR.rejShortEventCount
+                                 + eventRL.rejShortEventCount  + eventRR.rejShortEventCount;
+        int totalRejShortSamp  = eventFL.rejShortEventSamples + eventFR.rejShortEventSamples
+                                 + eventRL.rejShortEventSamples + eventRR.rejShortEventSamples;
         string shortName = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
 
-        if (totalRejVRef > 0) {
-            cout << "  [Brake reject v_ref<wheel] " << shortName << ": "
-                 << totalRejVRef << " total rejected"
-                 << " (FL:" << rejVRefFL
-                 << ", FR:" << rejVRefFR
-                 << ", RL:" << rejVRefRL
-                 << ", RR:" << rejVRefRR << ")\n";
-        } else {
-            cout << "  [Brake reject v_ref<wheel] " << shortName << ": 0 rejected\n";
-        }
+        // Terminal summary — one line per reason, always printed for brake analysis
+        auto printRej = [&](const char* label, int total,
+                            int fl, int fr, int rl, int rr) {
+            cout << "  [Brake reject " << label << "] " << shortName
+                 << ": " << total << " (FL:" << fl << ", FR:" << fr
+                 << ", RL:" << rl << ", RR:" << rr << ")\n";
+        };
+        printRej("v_ref<wheel   ", totalRejVRef,       rejVRefFL,       rejVRefFR,       rejVRefRL,       rejVRefRR);
+        printRej("speed<min     ", totalRejSpeedLow,   rejSpeedLowFL,   rejSpeedLowFR,   rejSpeedLowRL,   rejSpeedLowRR);
+        printRej("RLS not init  ", totalRejRLSNotInit, rejRLSNotInitFL, rejRLSNotInitFR, rejRLSNotInitRL, rejRLSNotInitRR);
+        cout     << "  [Brake reject convergence   ] " << shortName << ": " << totalRejConv
+                 << " (FL:" << eventFL.rejConvergenceCount << ", FR:" << eventFR.rejConvergenceCount
+                 << ", RL:" << eventRL.rejConvergenceCount << ", RR:" << eventRR.rejConvergenceCount << ")\n";
+        cout     << "  [Brake reject event too short] " << shortName << ": "
+                 << totalRejShortEvt << " events, " << totalRejShortSamp << " samples lost"
+                 << " (FL:" << eventFL.rejShortEventCount << "/" << eventFL.rejShortEventSamples
+                 << ", FR:" << eventFR.rejShortEventCount << "/" << eventFR.rejShortEventSamples
+                 << ", RL:" << eventRL.rejShortEventCount << "/" << eventRL.rejShortEventSamples
+                 << ", RR:" << eventRR.rejShortEventCount << "/" << eventRR.rejShortEventSamples << ")\n";
 
         // Append per-file entry to rejection log file
         {
             ofstream rejLog(OUT_BRAKE_REJECTION_LOG, ios::app);
             if (rejLog.is_open()) {
                 rejLog << shortName
-                       << ",total=" << totalRejVRef
-                       << ",FL=" << rejVRefFL
-                       << ",FR=" << rejVRefFR
-                       << ",RL=" << rejVRefRL
-                       << ",RR=" << rejVRefRR
+                       << ",vref_below_wheel=total:"  << totalRejVRef
+                           << ":FL:" << rejVRefFL
+                           << ":FR:" << rejVRefFR
+                           << ":RL:" << rejVRefRL
+                           << ":RR:" << rejVRefRR
+                       << ",speed_below_min=total:"   << totalRejSpeedLow
+                           << ":FL:" << rejSpeedLowFL
+                           << ":FR:" << rejSpeedLowFR
+                           << ":RL:" << rejSpeedLowRL
+                           << ":RR:" << rejSpeedLowRR
+                       << ",rls_not_init=total:"      << totalRejRLSNotInit
+                           << ":FL:" << rejRLSNotInitFL
+                           << ":FR:" << rejRLSNotInitFR
+                           << ":RL:" << rejRLSNotInitRL
+                           << ":RR:" << rejRLSNotInitRR
+                       << ",rls_convergence=total:"   << totalRejConv
+                           << ":FL:" << eventFL.rejConvergenceCount
+                           << ":FR:" << eventFR.rejConvergenceCount
+                           << ":RL:" << eventRL.rejConvergenceCount
+                           << ":RR:" << eventRR.rejConvergenceCount
+                       << ",event_too_short_evts="    << totalRejShortEvt
+                       << ",event_too_short_samples=" << totalRejShortSamp
+                           << ":FL:" << eventFL.rejShortEventCount << "/" << eventFL.rejShortEventSamples
+                           << ":FR:" << eventFR.rejShortEventCount << "/" << eventFR.rejShortEventSamples
+                           << ":RL:" << eventRL.rejShortEventCount << "/" << eventRL.rejShortEventSamples
+                           << ":RR:" << eventRR.rejShortEventCount << "/" << eventRR.rejShortEventSamples
                        << "\n";
             }
         }
