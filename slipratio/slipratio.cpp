@@ -234,6 +234,7 @@ namespace fs = std::filesystem;
 #define OUT_COASTDOWN_COMPARISON   "out_coastdown_comparison.csv"
 #define OUT_BRAKE_SAMPLES_FILE     "out_brake_slip_samples.csv"
 #define OUT_BRAKE_SLIP_BINS_FILE   "out_brake_slip_bins.csv"
+#define OUT_BRAKE_REJECTION_LOG    "out_brake_rejection_log.txt"
 
 // All 3D plots now use unified_plot_data.csv (exported by custom plot system)
 #define UNIFIED_DATA_FILE "unified_plot_data.csv"
@@ -6476,6 +6477,16 @@ CarData currentCar;
         outSamples << "file,t_s,tps,ax_g,v_front_kph,v_rear_kph,slip_relative,slip_loaded_radius,"
                    << "Fz_front_N,Fz_rear_N,R_eff_front_m,R_eff_rear_m,F_total_drag_N,Fx_est_per_tire_N\n";
 
+        // Truncate (or create) the brake rejection log for this analysis run
+        if (ENABLE_BRAKE_SLIP_ANALYSIS) {
+            ofstream rejLogInit(OUT_BRAKE_REJECTION_LOG, ios::trunc);
+            if (rejLogInit.is_open()) {
+                rejLogInit << "# Brake slip samples rejected because v_ref < max_wheel_speed\n";
+                rejLogInit << "# Format: filename,total=N,FL=N,FR=N,RL=N,RR=N\n";
+                rejLogInit << "# Generated: " << getCurrentTimestamp() << "\n";
+            }
+        }
+
         int totalWotAccepted = 0;
 
         for (size_t fileIdx = 0; fileIdx < allFileData.size(); fileIdx++) {
@@ -6515,6 +6526,9 @@ CarData currentCar;
             // State: x = [v (m/s), b_a (m/s²)].  Eliminates lag from GPS/RaceBox during braking.
             // Adaptive R: inflates measurement noise when braking + large innovation detected.
             vector<double> vRefSmoothed_mps(fd.t_s.size(), 0.0);
+            // vRefBelowWheelSpeed[i] = true when the raw KF speed was below max wheel speed before
+            // clamping (physically impossible → sample is rejected from slip analysis).
+            vector<bool> vRefBelowWheelSpeed(fd.t_s.size(), false);
             if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds) {
                 vector<KFStep> kfHistory;
                 kfHistory.reserve(fd.t_s.size());
@@ -6660,6 +6674,8 @@ CarData currentCar;
                 // Wheel-speed lower-bound clamp (physical constraint during braking):
                 // The vehicle cannot travel slower than its fastest spinning wheel,
                 // so v_ref must be >= max(v_front_avg, v_rear_avg) during braking.
+                // vRefBelowWheelSpeed[i] is set true when the raw KF estimate needed clamping;
+                // those samples are physically impossible and are rejected from slip analysis.
                 for (size_t i = 0; i < fd.t_s.size() && i < vRefSmoothed_mps.size(); i++) {
                     double bfClamp = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
                     double brClamp = (i < fd.brake_rear.size())  ? fd.brake_rear[i]  : 0.0;
@@ -6671,6 +6687,7 @@ CarData currentCar;
                         double vWheelMax_mps = max(vFrontKph, vRearKph) * KPH_TO_MPS;
                         if (isfinite(vWheelMax_mps) &&
                             vRefSmoothed_mps[i] < vWheelMax_mps - KF_WHEEL_CLAMP_MARGIN_MPS) {
+                            vRefBelowWheelSpeed[i] = true;  // mark for rejection from slip analysis
                             vRefSmoothed_mps[i] = vWheelMax_mps;
                         }
                     }
@@ -6682,6 +6699,9 @@ CarData currentCar;
             vector<double> brakeSlipFR, brakeMuFR, brakeFxFR, brakeFzFR, brakeSpeedFR, brakePressureFR;
             vector<double> brakeSlipRL, brakeMuRL, brakeFxRL, brakeFzRL, brakeSpeedRL, brakePressureRL;
             vector<double> brakeSlipRR, brakeMuRR, brakeFxRR, brakeFzRR, brakeSpeedRR, brakePressureRR;
+
+            // Per-wheel counters for samples rejected due to v_ref < wheel speed
+            int rejVRefFL = 0, rejVRefFR = 0, rejVRefRL = 0, rejVRefRR = 0;
 
             for (size_t i = 0; i < fd.t_s.size(); i++) {
                 double ax = fd.ax_mps2[i];
@@ -6970,12 +6990,17 @@ CarData currentCar;
                                   WHEEL_INERTIA_FRONT, true);
 
                         if (eventFL.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
-                            double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
-                            double slipFL = 1.0 - (omegaFL * R_NOMINAL_M) / vRefDenom;
-                            double fxFL = eventFL.rls.mu * fzFL_wheel;
+                            if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
+                                // Reject: KF speed was below wheel speed – physically impossible
+                                rejVRefFL++;
+                            } else {
+                                double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
+                                double slipFL = 1.0 - (omegaFL * R_NOMINAL_M) / vRefDenom;
+                                double fxFL = eventFL.rls.mu * fzFL_wheel;
 
-                            // Add to event buffer (speed column matches the reference used for slip)
-                            eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRefUsed_kph, brakeFrontPress);
+                                // Add to event buffer (speed column matches the reference used for slip)
+                                eventFL.addSample(slipFL, eventFL.rls.mu, fxFL, fzFL_wheel, vRefUsed_kph, brakeFrontPress);
+                            }
                         }
                     } else if (eventFL.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         // End event (pressure dropped OR speed too low)
@@ -6996,11 +7021,15 @@ CarData currentCar;
                                   WHEEL_INERTIA_FRONT, true);
 
                         if (eventFR.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
-                            double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
-                            double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRefDenom;
-                            double fxFR = eventFR.rls.mu * fzFR_wheel;
+                            if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
+                                rejVRefFR++;
+                            } else {
+                                double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
+                                double slipFR = 1.0 - (omegaFR * R_NOMINAL_M) / vRefDenom;
+                                double fxFR = eventFR.rls.mu * fzFR_wheel;
 
-                            eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRefUsed_kph, brakeFrontPress);
+                                eventFR.addSample(slipFR, eventFR.rls.mu, fxFR, fzFR_wheel, vRefUsed_kph, brakeFrontPress);
+                            }
                         }
                     } else if (eventFR.wasBraking && (brakeFrontPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventFR.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -7020,11 +7049,15 @@ CarData currentCar;
                                   WHEEL_INERTIA_REAR, false);
 
                         if (eventRL.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
-                            double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
-                            double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRefDenom;
-                            double fxRL = eventRL.rls.mu * fzRL_wheel;
+                            if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
+                                rejVRefRL++;
+                            } else {
+                                double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
+                                double slipRL = 1.0 - (omegaRL * R_NOMINAL_M) / vRefDenom;
+                                double fxRL = eventRL.rls.mu * fzRL_wheel;
 
-                            eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRefUsed_kph, brakeRearPress);
+                                eventRL.addSample(slipRL, eventRL.rls.mu, fxRL, fzRL_wheel, vRefUsed_kph, brakeRearPress);
+                            }
                         }
                     } else if (eventRL.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         eventRL.endEvent(fd.t_s[i], MIN_BRAKE_EVENT_DURATION,
@@ -7044,11 +7077,15 @@ CarData currentCar;
                                   WHEEL_INERTIA_REAR, false);
 
                         if (eventRR.rls.initialized && vRefUsed_mps >= KF_VMIN_FOR_SLIP_MPS) {
-                            double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
-                            double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRefDenom;
-                            double fxRR = eventRR.rls.mu * fzRR_wheel;
+                            if (i < vRefBelowWheelSpeed.size() && vRefBelowWheelSpeed[i]) {
+                                rejVRefRR++;
+                            } else {
+                                double vRefDenom = max(vRefUsed_mps, KF_VMIN_FOR_SLIP_MPS);
+                                double slipRR = 1.0 - (omegaRR * R_NOMINAL_M) / vRefDenom;
+                                double fxRR = eventRR.rls.mu * fzRR_wheel;
 
-                            eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRefUsed_kph, brakeRearPress);
+                                eventRR.addSample(slipRR, eventRR.rls.mu, fxRR, fzRR_wheel, vRefUsed_kph, brakeRearPress);
+                            }
                         }
                     } else if (eventRR.wasBraking && (brakeRearPress < BRAKE_PRESSURE_OFF_THRESHOLD || speedTooLow)) {
                         // End event (pressure dropped OR speed too low)
@@ -7221,7 +7258,36 @@ CarData currentCar;
                      << ", RR:" << brakeSlipRR.size() << ")\n";
             }
         }
-    }
+
+        // --- Rejection report (v_ref < wheel speed) ---
+        int totalRejVRef = rejVRefFL + rejVRefFR + rejVRefRL + rejVRefRR;
+        string shortName = fd.filename.substr(fd.filename.find_last_of("/\\") + 1);
+
+        if (totalRejVRef > 0) {
+            cout << "  [Brake reject v_ref<wheel] " << shortName << ": "
+                 << totalRejVRef << " total rejected"
+                 << " (FL:" << rejVRefFL
+                 << ", FR:" << rejVRefFR
+                 << ", RL:" << rejVRefRL
+                 << ", RR:" << rejVRefRR << ")\n";
+        } else {
+            cout << "  [Brake reject v_ref<wheel] " << shortName << ": 0 rejected\n";
+        }
+
+        // Append per-file entry to rejection log file
+        {
+            ofstream rejLog(OUT_BRAKE_REJECTION_LOG, ios::app);
+            if (rejLog.is_open()) {
+                rejLog << shortName
+                       << ",total=" << totalRejVRef
+                       << ",FL=" << rejVRefFL
+                       << ",FR=" << rejVRefFR
+                       << ",RL=" << rejVRefRL
+                       << ",RR=" << rejVRefRR
+                       << "\n";
+            }
+        }
+    }  // end if (ENABLE_BRAKE_SLIP_ANALYSIS)
 
     if (processAllFiles) {
         cout << "  -> " << fileWotSlipRel.size() << " WOT samples (OLD method)\n";
