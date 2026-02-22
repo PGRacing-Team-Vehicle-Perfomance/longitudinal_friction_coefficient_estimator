@@ -3232,7 +3232,8 @@ vector<ChannelGroup> detectChannelGroups(const vector<string>& header) {
         if (h.find("speed") != string::npos && 
             (h.find("front") != string::npos || h.find("rear") != string::npos || 
              h.find("gps") != string::npos || h.find("racebox") != string::npos ||
-             h.find("v_front") != string::npos || h.find("v_rear") != string::npos)) {
+             h.find("v_front") != string::npos || h.find("v_rear") != string::npos ||
+             h == "speed_ref_kph")) {
             speedGroup.channelNames.push_back(h);
             speedGroup.columnIndices.push_back(i);
         }
@@ -3678,6 +3679,435 @@ void telemetryViewerMenu() {
         cout << "\nPress Enter to continue...";
         cin.get();
     }
+}
+
+// =========================
+// Compute Reference Speed and Save to New File
+// =========================
+// Runs the 2-state KF + RTS smoother on the selected input file and writes a copy
+// with an additional "speed_ref_kph" column containing the smoothed reference speed.
+// The output file is saved as <basename>_with_ref_speed.csv in the input_files/ directory.
+
+void computeReferenceSpeedAndSave(const string& inputFilePath) {
+    cout << "\n=== Compute Reference Speed ===\n";
+    cout << "File: " << inputFilePath << "\n\n";
+
+    // ---- Read header ----
+    ifstream in(inputFilePath);
+    if (!in.is_open()) {
+        cerr << "Error: Cannot open file: " << inputFilePath << "\n";
+        return;
+    }
+
+    string line;
+    if (!getline(in, line)) {
+        cerr << "Error: Empty file\n";
+        return;
+    }
+
+    vector<string> header = parseCSVLine(stripBOM(line));
+
+    int cTime       = findColByKey(header, { "Time" });
+    int cAx         = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
+    int cFL         = findColByKey(header, { "front_left_speed" });
+    int cFR         = findColByKey(header, { "front_right_speed" });
+    int cRL         = findColByKey(header, { "rear_left_speed" });
+    int cRR         = findColByKey(header, { "rear_right_speed" });
+    int cGPSSpeed   = findColByKey(header, { "speed_gps", "gps_speed" });
+    int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
+    int cBrakeFront = findColByKey(header, { "front_brake_pressure", "brake_front" });
+    int cBrakeRear  = findColByKey(header, { "rear_brake_pressure", "brake_rear" });
+    int cRefSpeed   = findColByKey(header, { "speed_ref_kph" });
+
+    if (cTime < 0) {
+        cerr << "Error: Missing Time column\n";
+        return;
+    }
+    if (cAx < 0) {
+        cerr << "Error: Missing accelerometer column (required for KF)\n";
+        return;
+    }
+
+    if (cRefSpeed >= 0) {
+        cout << "[INFO] Column 'speed_ref_kph' already exists in this file.\n";
+        cout << "       This file already has a precomputed reference speed.\n";
+        cout << "       No action taken.\n";
+        in.close();
+        return;
+    }
+
+    bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
+    bool hasGPSSpeed    = (cGPSSpeed >= 0);
+    bool hasRaceboxSpeed = (cRaceboxSpeed >= 0);
+    bool hasBrakeFront  = (cBrakeFront >= 0);
+    bool hasBrakeRear   = (cBrakeRear >= 0);
+
+    if (!hasGPSSpeed && !hasRaceboxSpeed && !hasWheelSpeeds) {
+        cerr << "Error: No speed measurement channel found (need GPS, racebox, or wheel speeds)\n";
+        in.close();
+        return;
+    }
+
+    // ---- Read all rows (raw strings for output) + sparse channels for KF ----
+    vector<vector<string>> allRows;
+    SparseChannel sparseAx, sparseFL, sparseFR, sparseRL, sparseRR;
+    SparseChannel sparseGpsSpeed, sparseRaceboxSpeed;
+    SparseChannel sparseBrakeFront, sparseBrakeRear;
+
+    double t0_ms = 0.0;
+    bool haveT0 = false;
+    double tMin = 1e30, tMax = -1e30;
+
+    while (getline(in, line)) {
+        if (line.empty()) continue;
+        vector<string> row = parseCSVLine(line);
+        allRows.push_back(row);
+
+        if (cTime >= (int)row.size()) continue;
+        double timeVal = 0;
+        if (!toDouble(row[cTime], timeVal)) continue;
+
+        if (!haveT0) { t0_ms = timeVal; haveT0 = true; }
+        double tsec = (timeVal - t0_ms) / 1000.0;
+        tMin = min(tMin, tsec);
+        tMax = max(tMax, tsec);
+
+        double tmp;
+        if (cAx >= 0 && cAx < (int)row.size() && toDouble(row[cAx], tmp)) {
+            double ax = tmp;
+            if (ACCEL_INPUT_IS_G) ax *= G_MPS2;
+            sparseAx.addSample(tsec, ax);
+        }
+        if (hasWheelSpeeds) {
+            auto toKph = [](double s) -> double {
+                return SPEED_INPUT_IS_KPH ? s : s * MPS_TO_KPH;
+            };
+            if (cFL >= 0 && cFL < (int)row.size() && toDouble(row[cFL], tmp))
+                sparseFL.addSample(tsec, toKph(tmp));
+            if (cFR >= 0 && cFR < (int)row.size() && toDouble(row[cFR], tmp))
+                sparseFR.addSample(tsec, toKph(tmp));
+            if (cRL >= 0 && cRL < (int)row.size() && toDouble(row[cRL], tmp))
+                sparseRL.addSample(tsec, toKph(tmp));
+            if (cRR >= 0 && cRR < (int)row.size() && toDouble(row[cRR], tmp))
+                sparseRR.addSample(tsec, toKph(tmp));
+        }
+        if (hasGPSSpeed && cGPSSpeed < (int)row.size() && toDouble(row[cGPSSpeed], tmp))
+            sparseGpsSpeed.addSample(tsec, tmp);
+        if (hasRaceboxSpeed && cRaceboxSpeed < (int)row.size() && toDouble(row[cRaceboxSpeed], tmp))
+            sparseRaceboxSpeed.addSample(tsec, tmp);
+        if (hasBrakeFront && cBrakeFront < (int)row.size() && toDouble(row[cBrakeFront], tmp))
+            sparseBrakeFront.addSample(tsec, tmp);
+        if (hasBrakeRear && cBrakeRear < (int)row.size() && toDouble(row[cBrakeRear], tmp))
+            sparseBrakeRear.addSample(tsec, tmp);
+    }
+    in.close();
+
+    if (allRows.empty() || tMax <= tMin) {
+        cerr << "Error: No valid data in file\n";
+        return;
+    }
+
+    cout << "Loaded " << allRows.size() << " rows.\n";
+
+    // ---- Auto-detect sample rate ----
+    double sampleRate = INTERPOLATION_SAMPLE_RATE_HZ;
+    if (AUTO_DETECT_SAMPLE_RATE && !sparseAx.empty() && sparseAx.times.size() > 1) {
+        vector<double> deltas;
+        for (size_t i = 1; i < sparseAx.times.size(); i++) {
+            double dt = sparseAx.times[i] - sparseAx.times[i-1];
+            if (dt > 0) deltas.push_back(dt);
+        }
+        if (!deltas.empty()) {
+            sort(deltas.begin(), deltas.end());
+            double medianDt = deltas[deltas.size() / 2];
+            sampleRate = 1.0 / medianDt;
+        }
+    }
+    cout << "Sample rate: " << fixed << setprecision(1) << sampleRate << " Hz\n";
+
+    // ---- GPS / Racebox delay correction (same as main processing loop) ----
+    if (ENABLE_GPS_DELAY_AUTO_SYNC && hasGPSSpeed && !sparseGpsSpeed.empty() &&
+        sparseGpsSpeed.times.size() >= (size_t)GPS_DELAY_MIN_SAMPLES) {
+        vector<double> testGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+        vector<double> wheelRef, axRef, gpsTest;
+        if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+            auto fl = interpolateSparseChannel(sparseFL, testGrid, 0.0);
+            auto fr = interpolateSparseChannel(sparseFR, testGrid, 0.0);
+            wheelRef.resize(testGrid.size());
+            for (size_t i = 0; i < testGrid.size(); i++) wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+        }
+        if (!sparseAx.empty()) axRef = interpolateSparseChannel(sparseAx, testGrid, 0.0);
+        gpsTest = interpolateSparseChannel(sparseGpsSpeed, testGrid, 0.0);
+
+        vector<bool> cleanMask(testGrid.size(), true);
+        if (hasBrakeFront || hasBrakeRear) {
+            auto bfI = interpolateSparseChannel(sparseBrakeFront, testGrid, 0.0);
+            auto brI = interpolateSparseChannel(sparseBrakeRear,  testGrid, 0.0);
+            for (size_t i = 0; i < testGrid.size(); i++) {
+                if (bfI[i] > BRAKE_PRESSURE_ON_THRESHOLD || brI[i] > BRAKE_PRESSURE_ON_THRESHOLD)
+                    cleanMask[i] = false;
+            }
+        }
+        int delaySamples = estimateGpsDelaySamples(wheelRef, gpsTest, axRef, sampleRate, cleanMask);
+        double delaySeconds = delaySamples / sampleRate;
+        if (fabs(delaySeconds) >= 0.01) {
+            for (size_t i = 0; i < sparseGpsSpeed.times.size(); i++)
+                sparseGpsSpeed.times[i] -= delaySeconds;
+            cout << "[OK] GPS delay corrected: " << setprecision(3) << -delaySeconds << " s\n";
+        }
+    }
+
+    if (ENABLE_GPS_DELAY_AUTO_SYNC && hasRaceboxSpeed && !sparseRaceboxSpeed.empty() &&
+        sparseRaceboxSpeed.times.size() >= (size_t)GPS_DELAY_MIN_SAMPLES) {
+        vector<double> testGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+        vector<double> wheelRef, axRef, raceboxTest;
+        if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+            auto fl = interpolateSparseChannel(sparseFL, testGrid, 0.0);
+            auto fr = interpolateSparseChannel(sparseFR, testGrid, 0.0);
+            wheelRef.resize(testGrid.size());
+            for (size_t i = 0; i < testGrid.size(); i++) wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+        }
+        if (!sparseAx.empty()) axRef = interpolateSparseChannel(sparseAx, testGrid, 0.0);
+        raceboxTest = interpolateSparseChannel(sparseRaceboxSpeed, testGrid, 0.0);
+
+        vector<bool> cleanMask(testGrid.size(), true);
+        if (hasBrakeFront || hasBrakeRear) {
+            auto bfI = interpolateSparseChannel(sparseBrakeFront, testGrid, 0.0);
+            auto brI = interpolateSparseChannel(sparseBrakeRear,  testGrid, 0.0);
+            for (size_t i = 0; i < testGrid.size(); i++) {
+                if (bfI[i] > BRAKE_PRESSURE_ON_THRESHOLD || brI[i] > BRAKE_PRESSURE_ON_THRESHOLD)
+                    cleanMask[i] = false;
+            }
+        }
+        int delaySamples = estimateGpsDelaySamples(wheelRef, raceboxTest, axRef, sampleRate, cleanMask);
+        double delaySeconds = delaySamples / sampleRate;
+        if (fabs(delaySeconds) >= 0.01) {
+            for (size_t i = 0; i < sparseRaceboxSpeed.times.size(); i++)
+                sparseRaceboxSpeed.times[i] -= delaySeconds;
+            cout << "[OK] Racebox speed delay corrected: " << setprecision(3) << -delaySeconds << " s\n";
+        }
+    }
+
+    // ---- Interpolate to uniform grid ----
+    vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRate);
+    vector<double> ax_mps2    = interpolateSparseChannel(sparseAx, uniformTime, 0.0);
+    vector<double> wfl_kph    = hasWheelSpeeds ? interpolateSparseChannel(sparseFL, uniformTime, 0.0)
+                                               : vector<double>(uniformTime.size(), 0.0);
+    vector<double> wfr_kph    = hasWheelSpeeds ? interpolateSparseChannel(sparseFR, uniformTime, 0.0)
+                                               : vector<double>(uniformTime.size(), 0.0);
+    vector<double> wrl_kph    = hasWheelSpeeds ? interpolateSparseChannel(sparseRL, uniformTime, 0.0)
+                                               : vector<double>(uniformTime.size(), 0.0);
+    vector<double> wrr_kph    = hasWheelSpeeds ? interpolateSparseChannel(sparseRR, uniformTime, 0.0)
+                                               : vector<double>(uniformTime.size(), 0.0);
+    vector<double> gps_kph    = hasGPSSpeed    ? interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0)
+                                               : vector<double>(uniformTime.size(), 0.0);
+    vector<double> racebox_kph = hasRaceboxSpeed ? interpolateSparseChannel(sparseRaceboxSpeed, uniformTime, 0.0)
+                                                 : vector<double>(uniformTime.size(), 0.0);
+    vector<double> brake_front = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
+    vector<double> brake_rear  = interpolateSparseChannel(sparseBrakeRear,  uniformTime, 0.0);
+
+    // ---- KF + RTS smoother (2-state: [v, b_a]) ----
+    cout << "Running KF + RTS smoother...\n";
+    vector<KFStep> kfHistory;
+    kfHistory.reserve(uniformTime.size());
+
+    double kf_v   = 0.0, kf_b   = 0.0;
+    double kf_P00 = KF_SPEED_INITIAL_P, kf_P01 = 0.0, kf_P11 = KF_ACCEL_BIAS_INITIAL_P;
+    bool kf_initialized = false;
+    const double R_base = KF_SPEED_MEAS_NOISE_MPS * KF_SPEED_MEAS_NOISE_MPS;
+
+    for (size_t i = 0; i < uniformTime.size(); i++) {
+        double dt_step = (i > 0) ? (uniformTime[i] - uniformTime[i-1])
+                                 : (1.0 / sampleRate);
+        double ax = isfinite(ax_mps2[i]) ? ax_mps2[i] : 0.0;
+
+        bool isBrakingNow = (brake_front[i] > BRAKE_PRESSURE_ON_THRESHOLD ||
+                             brake_rear[i]  > BRAKE_PRESSURE_ON_THRESHOLD);
+
+        double vMeas_mps = 0.0;
+        bool hasMeas = false;
+        if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && hasRaceboxSpeed &&
+            i < racebox_kph.size() && isfinite(racebox_kph[i])) {
+            vMeas_mps = racebox_kph[i] * KPH_TO_MPS;
+            hasMeas = true;
+        } else if (hasGPSSpeed && i < gps_kph.size() && isfinite(gps_kph[i])) {
+            vMeas_mps = gps_kph[i] * KPH_TO_MPS;
+            hasMeas = true;
+        } else if (hasWheelSpeeds) {
+            double vFront_kph = 0.5 * (wfl_kph[i] + wfr_kph[i]);
+            double vRear_kph  = 0.5 * (wrl_kph[i] + wrr_kph[i]);
+            if (isfinite(vFront_kph) && isfinite(vRear_kph)) {
+                vMeas_mps = max(vFront_kph, vRear_kph) * KPH_TO_MPS;
+                hasMeas = true;
+            }
+        }
+
+        if (!kf_initialized && hasMeas && vMeas_mps > 0.0) {
+            kf_v   = vMeas_mps;
+            kf_b   = 0.0;
+            kf_P00 = KF_SPEED_INITIAL_P;
+            kf_P01 = 0.0;
+            kf_P11 = KF_ACCEL_BIAS_INITIAL_P;
+            kf_initialized = true;
+        }
+
+        KFStep step{};
+        if (!kf_initialized) {
+            step.v_pred  = 0.0; step.b_pred  = 0.0;
+            step.P00_pred = KF_SPEED_INITIAL_P; step.P01_pred = 0.0;
+            step.P11_pred = KF_ACCEL_BIAS_INITIAL_P;
+            step.v_filt  = 0.0; step.b_filt  = 0.0;
+            step.P00_filt = KF_SPEED_INITIAL_P; step.P01_filt = 0.0;
+            step.P11_filt = KF_ACCEL_BIAS_INITIAL_P;
+            step.dt_used  = 0.0;
+            kfHistory.push_back(step);
+            continue;
+        }
+
+        double pred_dt = (dt_step > 0 && dt_step < 0.2) ? dt_step : 0.0;
+        step.dt_used = pred_dt;
+        step.v_pred = max(0.0, kf_v + (ax - kf_b) * pred_dt);
+        step.b_pred = kf_b;
+
+        double dt2    = pred_dt * pred_dt;
+        step.P00_pred = kf_P00 - 2.0 * kf_P01 * pred_dt + kf_P11 * dt2;
+        step.P01_pred = kf_P01 - kf_P11 * pred_dt;
+        step.P11_pred = kf_P11;
+        double q_v    = KF_SPEED_PROCESS_NOISE_MPS2 * KF_SPEED_PROCESS_NOISE_MPS2 * dt2;
+        double q_b    = KF_ACCEL_BIAS_NOISE_DENS * KF_ACCEL_BIAS_NOISE_DENS * pred_dt;
+        step.P00_pred += q_v;
+        step.P11_pred += q_b;
+        step.P00_pred = max(step.P00_pred, 1e-6);
+        step.P11_pred = max(step.P11_pred, 1e-6);
+
+        if (hasMeas && isfinite(vMeas_mps)) {
+            double innovation = vMeas_mps - step.v_pred;
+            double S = step.P00_pred + R_base;
+            double R_meas = R_base;
+            if (isBrakingNow && fabs(innovation) > KF_ADAPTIVE_R_INNOV_GATE * sqrt(S)) {
+                R_meas = R_base * KF_ADAPTIVE_R_BRAKING_MULT;
+                S = step.P00_pred + R_meas;
+            }
+            double K0 = step.P00_pred / S;
+            double K1 = step.P01_pred / S;
+            step.v_filt = max(0.0, step.v_pred + K0 * innovation);
+            step.b_filt = step.b_pred + K1 * innovation;
+            step.P00_filt = (1.0 - K0) * step.P00_pred;
+            step.P01_filt = (1.0 - K0) * step.P01_pred;
+            step.P11_filt = step.P11_pred - K1 * step.P01_pred;
+        } else {
+            step.v_filt   = step.v_pred;
+            step.b_filt   = step.b_pred;
+            step.P00_filt = step.P00_pred;
+            step.P01_filt = step.P01_pred;
+            step.P11_filt = step.P11_pred;
+        }
+        step.P00_filt = max(step.P00_filt, 1e-6);
+        step.P11_filt = max(step.P11_filt, 1e-6);
+
+        kf_v   = step.v_filt;
+        kf_b   = step.b_filt;
+        kf_P00 = step.P00_filt;
+        kf_P01 = step.P01_filt;
+        kf_P11 = step.P11_filt;
+        kfHistory.push_back(step);
+    }
+
+    // RTS backward smoother
+    vector<double> vRefSmoothed_mps;
+    rtsSmooth(kfHistory, vRefSmoothed_mps);
+
+    // Wheel-speed lower-bound clamp
+    for (size_t i = 0; i < uniformTime.size() && i < vRefSmoothed_mps.size(); i++) {
+        if (hasWheelSpeeds) {
+            double bfC = brake_front[i], brC = brake_rear[i];
+            if (bfC > BRAKE_PRESSURE_ON_THRESHOLD || brC > BRAKE_PRESSURE_ON_THRESHOLD) {
+                double vFrontKph = 0.5 * (wfl_kph[i] + wfr_kph[i]);
+                double vRearKph  = 0.5 * (wrl_kph[i] + wrr_kph[i]);
+                double vWheelMax = max(vFrontKph, vRearKph) * KPH_TO_MPS;
+                if (isfinite(vWheelMax) &&
+                    vRefSmoothed_mps[i] < vWheelMax - KF_WHEEL_CLAMP_MARGIN_MPS) {
+                    vRefSmoothed_mps[i] = vWheelMax;
+                }
+            }
+        }
+    }
+
+    // Convert to km/h (on uniform grid)
+    vector<double> vRefKph(uniformTime.size());
+    for (size_t i = 0; i < uniformTime.size(); i++) {
+        vRefKph[i] = vRefSmoothed_mps[i] * MPS_TO_KPH;
+    }
+
+    cout << "KF+RTS complete. Interpolating back to original timestamps...\n";
+
+    // ---- Map uniform-grid result back to original rows by nearest-neighbour ----
+    // Original timestamps are recovered from allRows
+    vector<double> origTimes(allRows.size(), 0.0);
+    {
+        double t0_orig = 0.0;
+        bool gotT0 = false;
+        for (size_t i = 0; i < allRows.size(); i++) {
+            const auto& row = allRows[i];
+            if (cTime >= (int)row.size()) continue;
+            double tv = 0;
+            if (!toDouble(row[cTime], tv)) continue;
+            if (!gotT0) { t0_orig = tv; gotT0 = true; }
+            origTimes[i] = (tv - t0_orig) / 1000.0;
+        }
+    }
+
+    // Interpolate vRefKph from uniform grid to original timestamps
+    SparseChannel sparseRef;
+    for (size_t i = 0; i < uniformTime.size(); i++) {
+        sparseRef.addSample(uniformTime[i], vRefKph[i]);
+    }
+    vector<double> refForRows = interpolateSparseChannel(sparseRef, origTimes, 0.0);
+
+    // ---- Write output file ----
+    size_t lastSlash = inputFilePath.find_last_of("/\\");
+    size_t lastDot   = inputFilePath.find_last_of(".");
+    string baseName  = inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1);
+    string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_with_ref_speed.csv";
+
+    cout << "Writing output file: " << outputFilePath << "\n";
+
+    ofstream out(outputFilePath);
+    if (!out.is_open()) {
+        cerr << "Error: Cannot create output file: " << outputFilePath << "\n";
+        return;
+    }
+
+    // Header: original columns + speed_ref_kph
+    for (size_t i = 0; i < header.size(); i++) {
+        out << formatCSVField(header[i]);
+        if (i < header.size() - 1) out << ",";
+    }
+    out << ",speed_ref_kph\n";
+
+    // Data rows
+    for (size_t i = 0; i < allRows.size(); i++) {
+        const auto& row = allRows[i];
+        for (size_t col = 0; col < row.size(); col++) {
+            out << formatCSVField(row[col]);
+            if (col < row.size() - 1) out << ",";
+        }
+        // Append reference speed (6 decimal places for precision)
+        double refVal = (i < refForRows.size()) ? refForRows[i] : 0.0;
+        out << "," << fixed << setprecision(6) << refVal << "\n";
+    }
+    out.close();
+
+    cout << "\n-====================================================================¬\n";
+    cout << "|  REFERENCE SPEED FILE SAVED SUCCESSFULLY                           |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  Original:  " << left << setw(55) << (baseName + inputFilePath.substr(lastDot)) << "|\n";
+    cout << "|  Output:    " << setw(55) << (baseName + "_with_ref_speed.csv") << "|\n";
+    cout << "|  Column:    speed_ref_kph (KF+RTS smoothed, km/h)                  |\n";
+    cout << "|  Rows:      " << setw(55) << to_string(allRows.size()) << "|\n";
+    cout << "L====================================================================-\n\n";
+    cout << "Use the output file as input for brake slip analysis.\n";
+    cout << "The program will detect 'speed_ref_kph' and skip re-computing the KF.\n";
 }
 
 // =========================
@@ -5413,22 +5843,57 @@ cout << (savedCars.size() + 1) << " - Add new car\n";
 cout << (savedCars.size() + 2) << " - Delete a car\n";
 cout << (savedCars.size() + 3) << " - Compare cars\n";
 cout << (savedCars.size() + 4) << " - Fix input file time synchronization\n";
-cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
-cout << (savedCars.size() + 6) << " - Quit\n\n";
+cout << (savedCars.size() + 5) << " - Compute reference speed\n";
+cout << (savedCars.size() + 6) << " - Telemetry Viewer\n";
+cout << (savedCars.size() + 7) << " - Quit\n\n";
 
 cout << "Select option: ";
 int choice;
 cin >> choice;
 cin.ignore();
 
-if (choice == savedCars.size() + 6) {
+if (choice == savedCars.size() + 7) {
     cout << "Exiting...\n";
     return 0;
 }
 
-if (choice == savedCars.size() + 5) {
+if (choice == savedCars.size() + 6) {
     // TELEMETRY VIEWER
     telemetryViewerMenu();
+    return 0;
+}
+
+if (choice == savedCars.size() + 5) {
+    // COMPUTE REFERENCE SPEED
+    vector<string> inputFiles = listInputFiles();
+
+    if (inputFiles.empty()) {
+        cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
+        cout << "Press Enter to continue...";
+        cin.get();
+        return 0;
+    }
+
+    cout << "\nSelect input file for reference speed computation:\n";
+    for (size_t i = 0; i < inputFiles.size(); i++) {
+        cout << (i + 1) << " - " << inputFiles[i] << "\n";
+    }
+    cout << "Choice: ";
+
+    int fileChoice;
+    cin >> fileChoice;
+    cin.ignore();
+
+    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+    computeReferenceSpeedAndSave(selectedFile);
+
+    cout << "\nPress Enter to continue...";
+    cin.get();
     return 0;
 }
 
@@ -5733,6 +6198,7 @@ CarData currentCar;
         vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
         vector<double> gps_speed_kph;
         vector<double> racebox_speed_kph;  // Racebox speed channel (delay-corrected)
+        vector<double> ref_speed_kph;      // Precomputed reference speed (KF+RTS), from speed_ref_kph column
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
         vector<double> lastGearChangeTime;
@@ -5740,6 +6206,7 @@ CarData currentCar;
         bool hasWheelSpeeds;
         bool hasGear, hasRPM, hasGearChangeTime;
         bool hasGPSSpeed, hasRaceboxSpeed;  // Speed source flags
+        bool hasRefSpeed;                   // true when speed_ref_kph column was found in input file
         int validSamples;
 
         // Gear shift state tracking for auto mode
@@ -5786,6 +6253,7 @@ CarData currentCar;
         int cTPS = findColByKey(header, { "tps", "throttle" });
         int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
         int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
+        int cRefSpeedCol = findColByKey(header, { "speed_ref_kph" });
         int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
         int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
         int cGearChangeTimeCol = findColByKey(header, { "gear_change_time" });
@@ -5805,6 +6273,14 @@ CarData currentCar;
         bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
         bool hasGPSSpeed = (cGPSSpeed >= 0);
         bool hasRaceboxSpeed = (cRaceboxSpeed >= 0);
+        bool hasRefSpeed = (cRefSpeedCol >= 0);
+        
+        // Log whether precomputed reference speed column was found
+        if (hasRefSpeed) {
+            cout << "[INFO] " << selectedFile << ": 'speed_ref_kph' column found - will use precomputed reference speed (skipping KF computation).\n";
+        } else {
+            cout << "[INFO] " << selectedFile << ": 'speed_ref_kph' column not found - will compute reference speed using KF+RTS smoother.\n";
+        }
         
         // Check which brake and yaw sensors are available
         bool hasBrakeFront = (cBrakeFront >= 0);
@@ -5838,6 +6314,7 @@ CarData currentCar;
         SparseChannel sparseGpsSpeed, sparseRaceboxSpeed, sparseTps, sparseRpm, sparseGct;
         SparseChannel sparseBrakeFront, sparseBrakeRear;
         SparseChannel sparseGyroZ, sparseYawFront, sparseYawRear;
+        SparseChannel sparseRefSpeed;
         SparseChannelInt sparseGear;
         
         double t0_ms = 0.0;
@@ -5908,6 +6385,11 @@ CarData currentCar;
             // Can be selected as reference speed for brake slip analysis via USE_RACEBOX_SPEED_FOR_BRAKE_REF
             if (hasRaceboxSpeed && cRaceboxSpeed >= 0 && cRaceboxSpeed < (int)row.size() && toDouble(row[cRaceboxSpeed], tmp)) {
                 sparseRaceboxSpeed.addSample(tsec, tmp);
+            }
+
+            // Read precomputed reference speed column if available (in km/h)
+            if (hasRefSpeed && cRefSpeedCol >= 0 && cRefSpeedCol < (int)row.size() && toDouble(row[cRefSpeedCol], tmp)) {
+                sparseRefSpeed.addSample(tsec, tmp);
             }
             
             if (hasGear && cGear >= 0 && cGear < (int)row.size() && toDouble(row[cGear], tmp)) {
@@ -6130,6 +6612,7 @@ CarData currentCar;
         fd.hasGearChangeTime = hasGearChangeTime;
         fd.hasGPSSpeed = hasGPSSpeed;
         fd.hasRaceboxSpeed = hasRaceboxSpeed;
+        fd.hasRefSpeed = hasRefSpeed;
 
         fd.t_s = uniformTime;
         fd.ax_mps2 = interpolateSparseChannel(sparseAx, uniformTime, 0.0);
@@ -6141,6 +6624,10 @@ CarData currentCar;
 
         // Racebox speed is also always interpolated when available
         fd.racebox_speed_kph = interpolateSparseChannel(sparseRaceboxSpeed, uniformTime, 0.0);
+
+        // Precomputed reference speed (from speed_ref_kph column): interpolated when available
+        fd.ref_speed_kph = hasRefSpeed ? interpolateSparseChannel(sparseRefSpeed, uniformTime, 0.0)
+                                       : vector<double>(uniformTime.size(), 0.0);
 
         if (hasWheelSpeeds) {
             // Interpolate all wheel speeds to uniform grid
@@ -6542,11 +7029,37 @@ CarData currentCar;
             // Pass 1: 2-state KF forward pass + RTS smoother to produce smoothed reference speed.
             // State: x = [v (m/s), b_a (m/s²)].  Eliminates lag from GPS/RaceBox during braking.
             // Adaptive R: inflates measurement noise when braking + large innovation detected.
+            // If the file already contains a precomputed 'speed_ref_kph' column, it is used
+            // directly (converted to m/s) and the KF computation is skipped.
             vector<double> vRefSmoothed_mps(fd.t_s.size(), 0.0);
             // vRefBelowWheelSpeed[i] = true when the raw KF speed was below max wheel speed before
             // clamping (physically impossible → sample is rejected from slip analysis).
             vector<bool> vRefBelowWheelSpeed(fd.t_s.size(), false);
             if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds) {
+                if (fd.hasRefSpeed) {
+                    // Use precomputed reference speed from 'speed_ref_kph' column
+                    cout << "[INFO] Using precomputed reference speed from 'speed_ref_kph' column.\n";
+                    for (size_t i = 0; i < fd.t_s.size(); i++) {
+                        vRefSmoothed_mps[i] = fd.ref_speed_kph[i] * KPH_TO_MPS;
+                    }
+                    // Still apply wheel-speed lower-bound clamp for physical validity
+                    for (size_t i = 0; i < fd.t_s.size(); i++) {
+                        double bfC = (i < fd.brake_front.size()) ? fd.brake_front[i] : 0.0;
+                        double brC = (i < fd.brake_rear.size())  ? fd.brake_rear[i]  : 0.0;
+                        bool clampBraking = (bfC > BRAKE_PRESSURE_ON_THRESHOLD ||
+                                            brC > BRAKE_PRESSURE_ON_THRESHOLD);
+                        if (clampBraking) {
+                            double vFrontKph = 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]);
+                            double vRearKph  = 0.5 * (fd.wrl_kph[i] + fd.wrr_kph[i]);
+                            double vWheelMax_mps = max(vFrontKph, vRearKph) * KPH_TO_MPS;
+                            if (isfinite(vWheelMax_mps) &&
+                                vRefSmoothed_mps[i] < vWheelMax_mps - KF_WHEEL_CLAMP_MARGIN_MPS) {
+                                vRefBelowWheelSpeed[i] = true;
+                                vRefSmoothed_mps[i] = vWheelMax_mps;
+                            }
+                        }
+                    }
+                } else {
                 vector<KFStep> kfHistory;
                 kfHistory.reserve(fd.t_s.size());
 
@@ -6709,6 +7222,7 @@ CarData currentCar;
                         }
                     }
                 }
+                }  // end else (KF computation path)
             }
 
             // Temporary brake data storage (per-wheel) - accumulates samples from valid events only
