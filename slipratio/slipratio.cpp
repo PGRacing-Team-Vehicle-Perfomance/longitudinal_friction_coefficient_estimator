@@ -126,6 +126,17 @@ namespace fs = std::filesystem;
 // WOT acceleration filtering
 #define WOT_MIN_ACCEL_MPS2     4.5    // Minimum acceleration for valid WOT sample (m/s2)
 
+// Brake event detection thresholds
+#define BRAKE_MIN_PRESSURE     0.5    // Minimum brake pressure [bar] to classify as braking event
+#define BRAKE_MIN_DECEL_MPS2   1.0    // Minimum deceleration [m/s^2] to classify as braking event
+
+// Reference speed column name (pre-computed and stored in CSV)
+#define REF_SPEED_COL_NAME     "reference_speed_kph"
+
+// Kalman Filter parameters for reference speed computation
+#define KF_PROCESS_NOISE       0.5    // Process noise (speed change uncertainty per step)
+#define KF_MEASUREMENT_NOISE   2.0    // Measurement noise (wheel speed / GPS noise in km/h)
+
 // Binning settings
 #define SLIP_REL_BIN_W     0.01       // slip ratio bin width (OLD method)
 #define SLIP_REL_MIN       -0.20
@@ -2426,6 +2437,245 @@ void telemetryViewerMenu() {
 }
 
 // =========================
+// Compute Reference Speed Function
+// =========================
+// Computes a vehicle reference speed per sample using a 1D Kalman Filter that
+// fuses:  (a) the fastest wheel speed (least likely to lock during braking)
+//         (b) GPS speed (if no wheel speeds available)
+//         (c) IMU acceleration integration as the process model
+// Writes a copy of the input file with an added "reference_speed_kph" column.
+
+void computeAndAddReferenceSpeed(const string& inputFilePath) {
+    cout << "\n=== Compute Reference Speed ===\n";
+    cout << "File: " << inputFilePath << "\n\n";
+
+    ifstream in(inputFilePath);
+    if (!in.is_open()) {
+        cerr << "Error: Cannot open file: " << inputFilePath << "\n";
+        return;
+    }
+
+    string line;
+    if (!getline(in, line)) {
+        cerr << "Error: Empty file\n";
+        return;
+    }
+
+    vector<string> header = parseCSVLine(stripBOM(line));
+
+    // Detect columns
+    int cTime    = findColByKey(header, { "Time" });
+    int cAx      = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
+    int cFL      = findColByKey(header, { "front_left_speed" });
+    int cFR      = findColByKey(header, { "front_right_speed" });
+    int cRL      = findColByKey(header, { "rear_left_speed" });
+    int cRR      = findColByKey(header, { "rear_right_speed" });
+    int cGPS     = findColByKey(header, { "speed_gps", "gps_speed" });
+    int cRefExists = findColByKey(header, { REF_SPEED_COL_NAME });
+
+    if (cTime < 0) {
+        cerr << "Error: Missing Time column\n";
+        return;
+    }
+
+    bool hasWheelSpeeds = (cFL >= 0 && cFR >= 0 && cRL >= 0 && cRR >= 0);
+    bool hasGPS         = (cGPS >= 0);
+
+    if (!hasWheelSpeeds && !hasGPS) {
+        cerr << "Error: No speed data found (need wheel speeds or GPS speed)\n";
+        return;
+    }
+
+    if (cRefExists >= 0) {
+        cout << "NOTE: File already contains '" << REF_SPEED_COL_NAME << "' column.\n";
+        cout << "      Proceeding will overwrite it in the output file.\n\n";
+    }
+
+    cout << "Speed source: ";
+    if (hasWheelSpeeds) cout << "4-wheel speeds (fastest wheel + KF)\n";
+    else                cout << "GPS speed + KF\n";
+    if (cAx >= 0)       cout << "IMU acceleration: YES (used in KF process model)\n";
+    else                cout << "IMU acceleration: NO (KF uses constant-speed model)\n";
+
+    // Read all rows
+    vector<vector<string>> allRows;
+    vector<double> times;
+
+    double t0_ms = 0.0;
+    bool haveT0 = false;
+
+    while (getline(in, line)) {
+        if (line.empty()) continue;
+        vector<string> row = parseCSVLine(line);
+        allRows.push_back(row);
+
+        if (cTime < 0 || cTime >= (int)row.size()) {
+            times.push_back(times.empty() ? 0.0 : times.back());
+            continue;
+        }
+        double tv = 0;
+        if (!toDouble(row[cTime], tv)) {
+            times.push_back(times.empty() ? 0.0 : times.back());
+            continue;
+        }
+        if (!haveT0) { t0_ms = tv; haveT0 = true; }
+        times.push_back((tv - t0_ms) / 1000.0);
+    }
+    in.close();
+
+    if (allRows.empty()) {
+        cerr << "Error: No data rows found\n";
+        return;
+    }
+
+    cout << "Loaded " << allRows.size() << " samples\n";
+
+    // -------------------------------------------------------
+    // Kalman Filter: 1D speed state
+    //   State:       x  = vehicle speed [km/h]
+    //   Process:     x[k+1] = x[k] + (ax_kph_per_s * dt)
+    //   Measurement: z[k] = max(wheel speeds) or gps_speed
+    // -------------------------------------------------------
+    const double Q  = KF_PROCESS_NOISE;        // process noise variance
+    const double R  = KF_MEASUREMENT_NOISE;    // measurement noise variance
+
+    double x_est = 0.0;   // initial state estimate
+    double P_est = 100.0; // initial estimate variance (large = uncertain)
+    bool initialized = false;
+
+    vector<double> refSpeedOut(allRows.size(), 0.0);
+
+    for (size_t i = 0; i < allRows.size(); i++) {
+        const vector<string>& row = allRows[i];
+
+        // Timestep
+        double dt = 0.0;
+        if (i > 0 && times[i] > times[i-1]) {
+            dt = times[i] - times[i-1];
+        }
+
+        // IMU acceleration (km/h per second)
+        double ax_kph_s = 0.0;
+        if (cAx >= 0 && cAx < (int)row.size()) {
+            double axVal = 0;
+            if (toDouble(row[cAx], axVal)) {
+                if (ACCEL_INPUT_IS_G) axVal *= G_MPS2;
+                ax_kph_s = axVal * MPS_TO_KPH;
+            }
+        }
+
+        // Raw speed measurement: fastest wheel or GPS
+        double z = -1.0; // negative = no valid measurement
+        if (hasWheelSpeeds) {
+            double wfl = 0, wfr = 0, wrl = 0, wrr = 0;
+            bool gotFL = (cFL < (int)row.size() && toDouble(row[cFL], wfl));
+            bool gotFR = (cFR < (int)row.size() && toDouble(row[cFR], wfr));
+            bool gotRL = (cRL < (int)row.size() && toDouble(row[cRL], wrl));
+            bool gotRR = (cRR < (int)row.size() && toDouble(row[cRR], wrr));
+            if (!SPEED_INPUT_IS_KPH) { wfl *= MPS_TO_KPH; wfr *= MPS_TO_KPH; wrl *= MPS_TO_KPH; wrr *= MPS_TO_KPH; }
+            if (gotFL || gotFR || gotRL || gotRR) {
+                z = max({ gotFL ? wfl : 0.0,
+                          gotFR ? wfr : 0.0,
+                          gotRL ? wrl : 0.0,
+                          gotRR ? wrr : 0.0 });
+            }
+        } else if (hasGPS && cGPS < (int)row.size()) {
+            double gps = 0;
+            if (toDouble(row[cGPS], gps)) z = gps;
+        }
+
+        // If no valid measurement yet, wait for first reading
+        if (z < 0.0) {
+            if (!initialized) {
+                refSpeedOut[i] = 0.0;
+                continue;
+            }
+            // No measurement: predict only
+            x_est += ax_kph_s * dt;
+            x_est = max(0.0, x_est);
+            P_est += Q;
+            refSpeedOut[i] = x_est;
+            continue;
+        }
+
+        if (!initialized) {
+            x_est = z;
+            P_est = R;
+            initialized = true;
+        }
+
+        // Predict
+        double x_pred = x_est + ax_kph_s * dt;
+        x_pred = max(0.0, x_pred);
+        double P_pred = P_est + Q;
+
+        // Update (Kalman gain)
+        double K = P_pred / (P_pred + R);
+        x_est = x_pred + K * (z - x_pred);
+        x_est = max(0.0, x_est);
+        P_est = (1.0 - K) * P_pred;
+
+        refSpeedOut[i] = x_est;
+    }
+
+    // Generate output filename
+    size_t lastSlash = inputFilePath.find_last_of("/\\");
+    size_t lastDot   = inputFilePath.find_last_of(".");
+    string baseName  = inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1);
+    string outputPath = string(INPUT_FILES_DIR) + "/" + baseName + "_with_refspeed.csv";
+
+    cout << "\nWriting output: " << outputPath << "\n";
+
+    ofstream out(outputPath);
+    if (!out.is_open()) {
+        cerr << "Error: Cannot create output file\n";
+        return;
+    }
+
+    // Write header - either replace existing ref speed column or append new one
+    bool replaceExisting = (cRefExists >= 0);
+    for (size_t c = 0; c < header.size(); c++) {
+        if ((int)c == cRefExists) {
+            out << REF_SPEED_COL_NAME;
+        } else {
+            out << formatCSVField(header[c]);
+        }
+        if (c < header.size() - 1) out << ",";
+    }
+    if (!replaceExisting) out << "," << REF_SPEED_COL_NAME;
+    out << "\n";
+
+    // Write data rows
+    out << fixed << setprecision(4);
+    for (size_t i = 0; i < allRows.size(); i++) {
+        const vector<string>& row = allRows[i];
+        for (size_t c = 0; c < row.size(); c++) {
+            if ((int)c == cRefExists) {
+                out << refSpeedOut[i];
+            } else {
+                out << formatCSVField(row[c]);
+            }
+            if (c < row.size() - 1) out << ",";
+        }
+        // Pad short rows and append new column if needed
+        if ((int)row.size() <= (int)header.size() - 1) {
+            for (size_t c = row.size(); c < header.size(); c++) out << ",";
+        }
+        if (!replaceExisting) out << "," << refSpeedOut[i];
+        out << "\n";
+    }
+    out.close();
+
+    cout << "\n-====================================================================¬\n";
+    cout << "|  [OK] REFERENCE SPEED COLUMN ADDED SUCCESSFULLY                    |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  Output: " << left << setw(59) << (baseName + "_with_refspeed.csv") << "|\n";
+    cout << "|  Column: " << setw(59) << REF_SPEED_COL_NAME << "|\n";
+    cout << "|  Samples: " << setw(58) << (int)allRows.size() << "|\n";
+    cout << "L====================================================================-\n\n";
+}
+
+// =========================
 // Manual Time Synchronization Function
 // =========================
 
@@ -3702,7 +3952,7 @@ for (size_t i = 0; i < savedCars.size(); i++) {
 cout << (savedCars.size() + 1) << " - Add new car\n";
 cout << (savedCars.size() + 2) << " - Delete a car\n";
 cout << (savedCars.size() + 3) << " - Compare cars\n";
-cout << (savedCars.size() + 4) << " - Fix input file time synchronization\n";
+cout << (savedCars.size() + 4) << " - File synchronisation fixing\n";
 cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
 cout << (savedCars.size() + 6) << " - Quit\n\n";
 
@@ -3723,7 +3973,7 @@ if (choice == savedCars.size() + 5) {
 }
 
 if (choice == savedCars.size() + 4) {
-    // FIX INPUT FILE TIME SYNCHRONIZATION
+    // FILE SYNCHRONISATION FIXING MENU
     vector<string> inputFiles = listInputFiles();
     
     if (inputFiles.empty()) {
@@ -3733,7 +3983,28 @@ if (choice == savedCars.size() + 4) {
         return 0;
     }
     
-    cout << "\nSelect input file to fix:\n";
+    cout << "\n-====================================================================¬\n";
+    cout << "|  File Synchronisation Fixing                                       |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  1. Fix time synchronisation                                       |\n";
+    cout << "|  2. Compute reference speed                                        |\n";
+    cout << "|  0. Cancel                                                         |\n";
+    cout << "L====================================================================-\n";
+    cout << "Choice: ";
+
+    int syncChoice;
+    cin >> syncChoice;
+    cin.ignore();
+
+    if (syncChoice == 0) {
+        return 0;
+    }
+    if (syncChoice != 1 && syncChoice != 2) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    cout << "\nSelect input file:\n";
     for (size_t i = 0; i < inputFiles.size(); i++) {
         cout << (i + 1) << " - " << inputFiles[i] << "\n";
     }
@@ -3749,7 +4020,11 @@ if (choice == savedCars.size() + 4) {
     }
     
     string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
-    fixInputFileTimeSynchronization(selectedFile);
+    if (syncChoice == 1) {
+        fixInputFileTimeSynchronization(selectedFile);
+    } else {
+        computeAndAddReferenceSpeed(selectedFile);
+    }
     
     cout << "\nPress Enter to continue...";
     cin.get();
@@ -4022,10 +4297,14 @@ CarData currentCar;
         vector<double> t_s, ax_mps2, tps;
         vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
         vector<double> gps_speed_kph;
+        vector<double> reference_speed_kph;  // pre-computed reference speed (from file column)
+        vector<double> brake_front_bar, brake_rear_bar;  // brake pressures
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
         vector<double> lastGearChangeTime;
         bool hasWheelSpeeds;
+        bool hasRefSpeed;
+        bool hasBrakeFront, hasBrakeRear;
         bool hasGear, hasRPM, hasGearChangeTime;
         int validSamples;
         
@@ -4085,6 +4364,20 @@ CarData currentCar;
         int cYawFront = findColByKey(header, { "yaw_rate_front" });
         int cYawRear = findColByKey(header, { "yaw_rate_rear" });
 
+        // Pre-computed reference speed column (written by "Compute reference speed" tool)
+        int cRefSpeedCol = findColByKey(header, { REF_SPEED_COL_NAME });
+        bool hasRefSpeed = (cRefSpeedCol >= 0);
+
+        if (hasRefSpeed) {
+            cout << "[INFO] File '" << selectedFile.substr(selectedFile.find_last_of("/\\") + 1)
+                 << "' contains pre-computed '" << REF_SPEED_COL_NAME
+                 << "' column - will use it for brake-event slip analysis.\n";
+        } else {
+            cout << "[INFO] File '" << selectedFile.substr(selectedFile.find_last_of("/\\") + 1)
+                 << "' has no '" << REF_SPEED_COL_NAME
+                 << "' column - reference speed will be computed from wheel/GPS data.\n";
+        }
+
         bool hasGear = (cGear >= 0);
         bool hasRPM = (cRPM >= 0);
         bool hasGearChangeTime = (cGearChangeTimeCol >= 0);
@@ -4123,6 +4416,7 @@ CarData currentCar;
         SparseChannel sparseGpsSpeed, sparseTps, sparseRpm, sparseGct;
         SparseChannel sparseBrakeFront, sparseBrakeRear;
         SparseChannel sparseGyroZ, sparseYawFront, sparseYawRear;
+        SparseChannel sparseRefSpeed;
         SparseChannelInt sparseGear;
         
         double t0_ms = 0.0;
@@ -4212,6 +4506,10 @@ CarData currentCar;
             if (hasYawRear && cYawRear >= 0 && cYawRear < (int)row.size() && toDouble(row[cYawRear], tmp)) {
                 sparseYawRear.addSample(tsec, tmp);  // In rad/s
             }
+            // Read pre-computed reference speed column (km/h)
+            if (hasRefSpeed && cRefSpeedCol >= 0 && cRefSpeedCol < (int)row.size() && toDouble(row[cRefSpeedCol], tmp)) {
+                sparseRefSpeed.addSample(tsec, tmp);
+            }
         }
         in.close();
 
@@ -4254,6 +4552,9 @@ CarData currentCar;
         FileData fd;
         fd.filename = selectedFile;
         fd.hasWheelSpeeds = hasWheelSpeeds;
+        fd.hasRefSpeed = hasRefSpeed;
+        fd.hasBrakeFront = hasBrakeFront;
+        fd.hasBrakeRear  = hasBrakeRear;
         fd.hasGear = hasGear;
         fd.hasRPM = hasRPM;
         fd.hasGearChangeTime = hasGearChangeTime;
@@ -4275,13 +4576,23 @@ CarData currentCar;
             fd.wrr_kph = vector<double>(uniformTime.size(), 0.0);
             fd.gps_speed_kph = interpolateSparseChannel(sparseGpsSpeed, uniformTime, 0.0);
         }
+
+        // Pre-computed reference speed (from column in file, or empty if not present)
+        if (hasRefSpeed) {
+            fd.reference_speed_kph = interpolateSparseChannel(sparseRefSpeed, uniformTime, 0.0);
+        } else {
+            fd.reference_speed_kph = vector<double>(uniformTime.size(), 0.0);
+        }
         
         fd.gear = interpolateSparseChannelInt(sparseGear, uniformTime, 0);
         fd.rpm = interpolateSparseChannel(sparseRpm, uniformTime, 0.0);
         
-        // Interpolate brake signals (bar)
-        vector<double> brake_front = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
-        vector<double> brake_rear = interpolateSparseChannel(sparseBrakeRear, uniformTime, 0.0);
+        // Interpolate brake signals (bar) and store in FileData for brake-event analysis
+        fd.brake_front_bar = interpolateSparseChannel(sparseBrakeFront, uniformTime, 0.0);
+        fd.brake_rear_bar  = interpolateSparseChannel(sparseBrakeRear,  uniformTime, 0.0);
+        // Keep local references for the coastdown validity check below
+        vector<double>& brake_front = fd.brake_front_bar;
+        vector<double>& brake_rear  = fd.brake_rear_bar;
         
         // Interpolate yaw/gyro signals
         vector<double> gyro_z_deg = interpolateSparseChannel(sparseGyroZ, uniformTime, 0.0);  // deg/s
@@ -4927,6 +5238,118 @@ CarData currentCar;
                  << ", speedRL: " << fileWotSpeedRL.size()
                  << ", FzRL: " << fileWotFzRL.size()
                  << ", axRL: " << fileWotAxRL.size() << "\n";
+        }
+    }
+
+    // =========================
+    // BRAKE-EVENT SLIP RATIO ANALYSIS
+    // =========================
+    // Detect braking events (brake pressure > threshold OR significant deceleration)
+    // and compute slip ratio using pre-computed reference speed (if available)
+    // or the fastest wheel / GPS as a fallback.
+    {
+        bool canAnalyzeBrake = (fd.hasWheelSpeeds || fd.hasRefSpeed);
+
+        if (canAnalyzeBrake) {
+            int brakeSlipAccepted = 0;
+            vector<double> fileBrakeSlipRel, fileBrakeFx, fileBrakeSpeed, fileBrakeFz, fileBrakeAx;
+            vector<double> fileBrakeSlipRL, fileBrakeFxRL, fileBrakeSpeedRL, fileBrakeFzRL, fileBrakeAxRL;
+
+            for (size_t i = 0; i < fd.t_s.size(); i++) {
+                double ax = fd.ax_mps2[i];
+
+                // Braking event criteria: (brake pressure above threshold) OR (significant decel)
+                bool hasBrakePressure = (fd.hasBrakeFront || fd.hasBrakeRear);
+                double brakePressure = 0.0;
+                if (fd.hasBrakeFront && i < fd.brake_front_bar.size()) brakePressure = max(brakePressure, fd.brake_front_bar[i]);
+                if (fd.hasBrakeRear  && i < fd.brake_rear_bar.size())  brakePressure = max(brakePressure, fd.brake_rear_bar[i]);
+
+                bool isBraking = hasBrakePressure
+                    ? (brakePressure >= BRAKE_MIN_PRESSURE)
+                    : (ax <= -BRAKE_MIN_DECEL_MPS2);
+
+                if (!isBraking) continue;
+
+                // Determine reference speed
+                double v_ref = 0.0;
+                if (fd.hasRefSpeed && i < fd.reference_speed_kph.size()) {
+                    // Use pre-computed KF reference speed from the file column
+                    v_ref = fd.reference_speed_kph[i];
+                } else if (fd.hasWheelSpeeds) {
+                    // Fallback: fastest wheel (least likely to be locked)
+                    v_ref = max({ fd.wfl_kph[i], fd.wfr_kph[i],
+                                  fd.wrl_kph[i], fd.wrr_kph[i] });
+                } else {
+                    v_ref = fd.gps_speed_kph[i];
+                }
+
+                if (v_ref < EPS_SPEED_KPH) continue;  // Too slow, skip
+
+                // Front axle mean speed (used for brake slip computation)
+                double vF = fd.hasWheelSpeeds ? 0.5 * (fd.wfl_kph[i] + fd.wfr_kph[i]) : v_ref;
+
+                // OLD method brake slip: (v_front / v_ref) - 1  (front wheels during braking)
+                double brakeSlipRel = (vF / v_ref) - 1.0;
+
+                // Load transfer during braking (ax is negative during braking)
+                double F_downforce = calcDownforceTotal(v_ref);
+                double F_down_front = F_downforce * (1.0 - AERO_DIST);
+
+                double fzF = m * G_MPS2 * (CG_TO_REAR_M / WHEELBASE_M)
+                           - m * ax * (CG_HEIGHT_M / WHEELBASE_M) + F_down_front;
+                fzF = max(0.0, fzF);
+
+                // Effective radius for front axle
+                double rf = calcEffectiveRadius(fzF * 0.5);
+
+                // NEW method brake slip: (omega_front * rf) / (omega_ref * r_nominal) - 1
+                double brakeSlipRL = NAN;
+                if (fd.hasWheelSpeeds) {
+                    double omega_ref   = (v_ref * KPH_TO_MPS) / R_NOMINAL_M;
+                    double omega_front = (vF   * KPH_TO_MPS) / R_NOMINAL_M;
+                    if (omega_ref > (EPS_SPEED_KPH * KPH_TO_MPS / R_NOMINAL_M)) {
+                        brakeSlipRL = (omega_front * rf) / (omega_ref * R_NOMINAL_M) - 1.0;
+                    }
+                }
+
+                // Braking force estimate (Fx negative during braking)
+                double Froad;
+                if (USE_KNOWN_DRAG) {
+                    Froad = A + B * v_ref + calcDragForce(v_ref);
+                } else {
+                    Froad = A + B * v_ref + C * v_ref * v_ref;
+                }
+                double Fx = m_analysis * ax + Froad;
+
+                if (!isfinite(Fx) || v_ref < MIN_SPEED_FOR_FX) continue;
+
+                // Store OLD method brake slip
+                if (isfinite(brakeSlipRel)) {
+                    fileBrakeSlipRel.push_back(brakeSlipRel);
+                    fileBrakeFx.push_back(Fx);
+                    fileBrakeSpeed.push_back(v_ref);
+                    fileBrakeFz.push_back(fzF);  // front axle (braking)
+                    fileBrakeAx.push_back(ax);
+                }
+
+                // Store NEW method brake slip
+                if (isfinite(brakeSlipRL)) {
+                    fileBrakeSlipRL.push_back(brakeSlipRL);
+                    fileBrakeFxRL.push_back(Fx);
+                    fileBrakeSpeedRL.push_back(v_ref);
+                    fileBrakeFzRL.push_back(fzF);
+                    fileBrakeAxRL.push_back(ax);
+                    brakeSlipAccepted++;
+                }
+            }
+
+            // Merge brake-event slip into car data (uses same storage as WOT slip)
+            mergeSlipData(currentCar, fileBrakeSlipRel, fileBrakeFx, fileBrakeSpeed, fileBrakeFz);
+            mergeSlipRLData(currentCar, fileBrakeSlipRL, fileBrakeFxRL, fileBrakeSpeedRL, fileBrakeFzRL, fileBrakeAxRL);
+
+            cout << "  -> " << brakeSlipAccepted << " brake-event samples (ref speed: "
+                 << (fd.hasRefSpeed ? "from file column" : "computed from wheel/GPS")
+                 << ")\n";
         }
     }
     }
