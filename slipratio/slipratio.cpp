@@ -140,10 +140,34 @@ namespace fs = std::filesystem;
 #define BRAKE_FILTER_ACCEL_WEIGHT    0.4       // Weight for integrated acceleration
 #define BRAKE_FILTER_MAX_SLIP_TRUST  1.00      // Max slip ratio to trust wheel speed
 
+// =========================
+// Speed Estimation Options for Brake-Event Slip Ratio Analysis
+// =========================
+// The following options control how vehicle reference speed is obtained during brake analysis.
+// Priority order (highest to lowest):
+//
+//   Option 1 (highest): speed_ref_kph column in input file
+//                        Precomputed KF+RTS smoothed speed (from "Compute reference speed" menu).
+//                        Detected automatically; no constant needed.
+//
+//   Option 2:            speed_est_kph column in input file
+//                        Precomputed Method 3 wheel-differentiation speed (from "Compute speed
+//                        estimation" menu). Detected automatically; no constant needed.
+//
+//   Option 3:            KF+RTS computed on-the-fly (ENABLE_KF_RTS_SPEED_ESTIMATION = 1)
+//                        2-state Kalman filter + RTS smoother using GPS/Racebox + accelerometer.
+//                        Runs when neither precomputed column is found. Default: enabled.
+//
+//   Option 4 (fallback): Delay-synchronized GPS/Racebox speed directly
+//                        Used when all above options are unavailable or disabled.
+//                        GPS/Racebox delay correction (ENABLE_GPS_DELAY_AUTO_SYNC) is always
+//                        applied first, so the speed is properly time-synchronized.
+//                        Activated when ENABLE_KF_RTS_SPEED_ESTIMATION = 0 and no precomputed column.
+
 // Kalman filter + RTS smoother for brake reference speed (2-pass approach)
 // State: x = [v (m/s), b_a (m/s²)] where b_a is accelerometer bias (gravity leakage + sensor bias)
 #define ENABLE_KF_RTS_SPEED_ESTIMATION 1       // 1 = run KF+RTS for speed estimation when no speed_ref_kph column found
-                                               // 0 = skip KF+RTS (use GPS/racebox speed directly without smoothing)
+                                               // 0 = skip KF+RTS; falls back to Option 4 (synchronized GPS/Racebox)
 #define KF_SPEED_PROCESS_NOISE_MPS2  0.5       // ax uncertainty σ_a (m/s²) – velocity process noise: Q_v = σ_a²·dt²
 #define KF_ACCEL_BIAS_NOISE_DENS     0.005     // bias random-walk spectral density σ_b (m/s²/√Hz): Q_b = σ_b²·dt
 #define KF_SPEED_MEAS_NOISE_MPS      0.3       // GPS/RaceBox speed noise (m/s) – sets R (base)
@@ -4153,6 +4177,7 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     vector<string> header = parseCSVLine(stripBOM(line));
 
     int cTime         = findColByKey(header, { "Time" });
+    int cAx           = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
     int cFL           = findColByKey(header, { "front_left_speed" });
     int cFR           = findColByKey(header, { "front_right_speed" });
     int cRL           = findColByKey(header, { "rear_left_speed" });
@@ -4190,7 +4215,7 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
 
     // Read all rows
     vector<vector<string>> allRows;
-    SparseChannel sparseFL, sparseFR, sparseRL, sparseRR;
+    SparseChannel sparseAx, sparseFL, sparseFR, sparseRL, sparseRR;
     SparseChannel sparseGpsSpeed, sparseRaceboxSpeed;
     SparseChannel sparseBrakeFront, sparseBrakeRear;
 
@@ -4216,6 +4241,11 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
         auto toKph = [](double s) -> double {
             return SPEED_INPUT_IS_KPH ? s : s * MPS_TO_KPH;
         };
+        if (cAx >= 0 && cAx < (int)row.size() && toDouble(row[cAx], tmp)) {
+            double axVal = tmp;
+            if (ACCEL_INPUT_IS_G) axVal *= G_MPS2;
+            sparseAx.addSample(tsec, axVal);
+        }
         if (hasWheelSpeeds) {
             if (cFL >= 0 && cFL < (int)row.size() && toDouble(row[cFL], tmp))
                 sparseFL.addSample(tsec, toKph(tmp));
@@ -4262,7 +4292,69 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     }
     cout << "Sample rate: " << fixed << setprecision(1) << sampleRate << " Hz\n";
 
-    // Interpolate to uniform grid
+    // ---- GPS / Racebox delay correction (same as main processing loop and computeReferenceSpeedAndSave) ----
+    // This ensures the GPS/Racebox anchor used in Method 3 is properly time-synchronized.
+    if (ENABLE_GPS_DELAY_AUTO_SYNC && hasGPSSpeed && !sparseGpsSpeed.empty() &&
+        sparseGpsSpeed.times.size() >= (size_t)GPS_DELAY_MIN_SAMPLES) {
+        vector<double> testGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+        vector<double> wheelRef, axRef, gpsTest;
+        if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+            auto fl = interpolateSparseChannel(sparseFL, testGrid, 0.0);
+            auto fr = interpolateSparseChannel(sparseFR, testGrid, 0.0);
+            wheelRef.resize(testGrid.size());
+            for (size_t i = 0; i < testGrid.size(); i++) wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+        }
+        if (!sparseAx.empty()) axRef = interpolateSparseChannel(sparseAx, testGrid, 0.0);
+        gpsTest = interpolateSparseChannel(sparseGpsSpeed, testGrid, 0.0);
+        vector<bool> cleanMask(testGrid.size(), true);
+        if (hasBrakeFront || hasBrakeRear) {
+            auto bfI = interpolateSparseChannel(sparseBrakeFront, testGrid, 0.0);
+            auto brI = interpolateSparseChannel(sparseBrakeRear,  testGrid, 0.0);
+            for (size_t i = 0; i < testGrid.size(); i++) {
+                if (bfI[i] > BRAKE_PRESSURE_ON_THRESHOLD || brI[i] > BRAKE_PRESSURE_ON_THRESHOLD)
+                    cleanMask[i] = false;
+            }
+        }
+        int delaySamples = estimateGpsDelaySamples(wheelRef, gpsTest, axRef, sampleRate, cleanMask);
+        double delaySeconds = delaySamples / sampleRate;
+        if (fabs(delaySeconds) >= 0.01) {
+            for (size_t i = 0; i < sparseGpsSpeed.times.size(); i++)
+                sparseGpsSpeed.times[i] -= delaySeconds;
+            cout << "[OK] GPS delay corrected: " << setprecision(3) << -delaySeconds << " s\n";
+        }
+    }
+
+    if (ENABLE_GPS_DELAY_AUTO_SYNC && hasRaceboxSpeed && !sparseRaceboxSpeed.empty() &&
+        sparseRaceboxSpeed.times.size() >= (size_t)GPS_DELAY_MIN_SAMPLES) {
+        vector<double> testGrid = generateUniformTimeGrid(tMin, tMax, sampleRate);
+        vector<double> wheelRef, axRef, raceboxTest;
+        if (hasWheelSpeeds && !sparseFL.empty() && !sparseFR.empty()) {
+            auto fl = interpolateSparseChannel(sparseFL, testGrid, 0.0);
+            auto fr = interpolateSparseChannel(sparseFR, testGrid, 0.0);
+            wheelRef.resize(testGrid.size());
+            for (size_t i = 0; i < testGrid.size(); i++) wheelRef[i] = 0.5 * (fl[i] + fr[i]);
+        }
+        if (!sparseAx.empty()) axRef = interpolateSparseChannel(sparseAx, testGrid, 0.0);
+        raceboxTest = interpolateSparseChannel(sparseRaceboxSpeed, testGrid, 0.0);
+        vector<bool> cleanMask(testGrid.size(), true);
+        if (hasBrakeFront || hasBrakeRear) {
+            auto bfI = interpolateSparseChannel(sparseBrakeFront, testGrid, 0.0);
+            auto brI = interpolateSparseChannel(sparseBrakeRear,  testGrid, 0.0);
+            for (size_t i = 0; i < testGrid.size(); i++) {
+                if (bfI[i] > BRAKE_PRESSURE_ON_THRESHOLD || brI[i] > BRAKE_PRESSURE_ON_THRESHOLD)
+                    cleanMask[i] = false;
+            }
+        }
+        int delaySamples = estimateGpsDelaySamples(wheelRef, raceboxTest, axRef, sampleRate, cleanMask);
+        double delaySeconds = delaySamples / sampleRate;
+        if (fabs(delaySeconds) >= 0.01) {
+            for (size_t i = 0; i < sparseRaceboxSpeed.times.size(); i++)
+                sparseRaceboxSpeed.times[i] -= delaySeconds;
+            cout << "[OK] Racebox speed delay corrected: " << setprecision(3) << -delaySeconds << " s\n";
+        }
+    }
+
+    // Interpolate to uniform grid (GPS/Racebox now delay-corrected)
     vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRate);
     vector<double> wfl_kph = hasWheelSpeeds ? interpolateSparseChannel(sparseFL, uniformTime, 0.0)
                                              : vector<double>(uniformTime.size(), 0.0);
@@ -4283,7 +4375,7 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     // At each step:
     //   1. Compute max wheel speed (fastest wheel ≈ vehicle speed when some wheels unbraked)
     //   2. Differentiate max wheel speed to get estimated acceleration (EMA-smoothed)
-    //   3. Integrate from GPS/Racebox anchor; periodically correct toward GPS to prevent drift
+    //   3. Integrate from GPS/Racebox anchor (delay-corrected); periodically correct to prevent drift
     cout << "Running Method 3 (wheel differentiation + integration)...\n";
 
     const size_t N = uniformTime.size();
@@ -6668,9 +6760,9 @@ CarData currentCar;
             cout << "[INFO] " << selectedFile << ": 'speed_est_kph' column found - will use Method 3 estimated speed for brake analysis.\n";
         } else {
             if (ENABLE_KF_RTS_SPEED_ESTIMATION) {
-                cout << "[INFO] " << selectedFile << ": No precomputed speed column - will compute reference speed using KF+RTS smoother.\n";
+                cout << "[INFO] " << selectedFile << ": No precomputed speed column - will compute reference speed using KF+RTS smoother (Option 3).\n";
             } else {
-                cout << "[INFO] " << selectedFile << ": No precomputed speed column and KF+RTS disabled - will use GPS/Racebox speed directly.\n";
+                cout << "[INFO] " << selectedFile << ": No precomputed speed column and KF+RTS disabled - will use delay-synchronized GPS/Racebox speed directly (Option 4 fallback).\n";
             }
         }
         if (hasAccelEst && USE_ESTIMATED_ACCEL_IN_ANALYSIS) {
@@ -7654,8 +7746,10 @@ CarData currentCar;
                 }
                 }  // end ENABLE_KF_RTS_SPEED_ESTIMATION path
                 else {
-                    // KF disabled and no precomputed column: use GPS/Racebox speed directly
-                    cout << "[INFO] KF+RTS disabled - using GPS/Racebox speed directly for brake reference.\n";
+                    // Option 4 (fallback): use delay-synchronized GPS/Racebox speed directly.
+                    // GPS/Racebox timestamps were already shifted by ENABLE_GPS_DELAY_AUTO_SYNC
+                    // earlier in the pipeline, so this speed is properly time-synchronized.
+                    cout << "[INFO] Using delay-synchronized GPS/Racebox speed directly for brake reference (Option 4 fallback).\n";
                     for (size_t i = 0; i < fd.t_s.size(); i++) {
                         double vDirect_kph = 0.0;
                         if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && fd.hasRaceboxSpeed &&
