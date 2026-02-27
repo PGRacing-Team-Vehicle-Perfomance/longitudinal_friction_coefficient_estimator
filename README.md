@@ -40,10 +40,10 @@ A C++ tool for analyzing tire slip ratio and longitudinal force (Fx) from vehicl
 - **Longitudinal force (Fx)** estimation using Newton's second law with full load-transfer and downforce model
 - **Coastdown analysis** for road load coefficient (A, B, C) fitting
 - **GPS / Racebox delay auto-synchronization** — cross-correlation corrects sensor lag before any estimation
-- **Four speed estimation options** for brake analysis (see [Speed Estimation for Brake Analysis](#speed-estimation-for-brake-analysis))
+- **Three speed estimation options** for brake analysis (see [Speed Estimation for Brake Analysis](#speed-estimation-for-brake-analysis))
 - **KF+RTS speed smoother** — 2-state Kalman filter + Rauch-Tung-Striebel backward smoother for lag-free brake reference speed
-- **Method 3 speed & acceleration estimation** (SAE 2002-01-2229) — wheel-differentiation + GPS-anchored integration; adds `speed_est_kph` and `accel_est_mps2` columns to input files
-- **Manual time synchronization** menu — apply a user-defined offset to GPS/Racebox channels
+- **Method 3 speed & acceleration estimation** (SAE 2002-01-2229) — wheel-differentiation + GPS-anchored integration; adds `speed_ref_kph` and `accel_est_mps2` columns to input files
+- **Preprocess Input File menu** — single entry point for all input-file preprocessing: manual time shift, KF+RTS reference speed, and Method 3 reference speed; all writing to the same `speed_ref_kph` column
 - **Gear change filtering** — manual and automatic retrospective modes
 - **Telemetry Viewer** — plot any channel(s) from input/output files over time; single-file or comparison mode
 - **Car comparison** — overlay coastdown, Fx/slip and μ/slip curves between two car profiles
@@ -333,20 +333,22 @@ Enable/disable the entire brake slip module:
 
 The program selects the reference speed for brake-event slip ratio calculation in the following priority order:
 
+Both preprocessing methods write to the **same column** (`speed_ref_kph`) so the analysis
+does not need to distinguish between them.
+
 | Priority | Option | How to activate | Description |
 |----------|--------|-----------------|-------------|
-| **1** (best) | `speed_ref_kph` column | Run "Compute reference speed (KF+RTS)" from main menu | Precomputed KF+RTS offline — eliminates GPS lag with accelerometer |
-| **2** | `speed_est_kph` column | Run "Compute speed & acceleration estimation (Method 3)" from main menu | Precomputed Method 3: wheel-differentiation + GPS-anchored integration |
-| **3** | KF+RTS on-the-fly | `ENABLE_KF_RTS_SPEED_ESTIMATION = 1` (default) | Same algorithm as Option 1, computed at analysis time |
-| **4** (fallback) | Delay-synchronized GPS/Racebox | `ENABLE_KF_RTS_SPEED_ESTIMATION = 0`, no precomputed column | GPS/Racebox after `ENABLE_GPS_DELAY_AUTO_SYNC` correction — reproduces pre-KF behavior |
+| **1** (best) | `speed_ref_kph` column | Run "Preprocess input file" → option 2 (KF+RTS) or option 3 (Method 3) | Precomputed reference speed — eliminates GPS lag. Both methods write to the same column. |
+| **2** | KF+RTS on-the-fly | `ENABLE_KF_RTS_SPEED_ESTIMATION = 1` (default) | KF+RTS computed at analysis time when no precomputed column is found |
+| **3** (fallback) | Delay-synchronized GPS/Racebox | `ENABLE_KF_RTS_SPEED_ESTIMATION = 0`, no precomputed column | GPS/Racebox after `ENABLE_GPS_DELAY_AUTO_SYNC` correction — reproduces pre-KF behavior |
 
-Options 1 and 2 are detected automatically from column names in the input file.
+Option 1 is detected automatically when `speed_ref_kph` is present in the input file.
 
 #### KF+RTS Constants
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `ENABLE_KF_RTS_SPEED_ESTIMATION` | `1` | `1` = run KF+RTS (Option 3); `0` = fall back to Option 4 |
+| `ENABLE_KF_RTS_SPEED_ESTIMATION` | `1` | `1` = run KF+RTS (Option 2); `0` = fall back to Option 3 |
 | `KF_SPEED_PROCESS_NOISE_MPS2` | `0.5` | Accelerometer uncertainty σ_a (m/s²) |
 | `KF_ACCEL_BIAS_NOISE_DENS` | `0.005` | Bias random-walk spectral density (m/s²/√Hz) |
 | `KF_SPEED_MEAS_NOISE_MPS` | `0.3` | GPS/Racebox speed measurement noise (m/s) |
@@ -359,7 +361,7 @@ Options 1 and 2 are detected automatically from column names in the input file.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `ENABLE_WHEEL_DIFF_SPEED_EST` | `1` | `1` = show Method 3 option in main menu; `0` = hide |
+| `ENABLE_WHEEL_DIFF_SPEED_EST` | `1` | `1` = show Method 3 sub-option in "Preprocess input file" menu; `0` = hide |
 | `USE_ESTIMATED_ACCEL_IN_ANALYSIS` | `0` | `1` = substitute `accel_est_mps2` for measured ax throughout analysis |
 | `WHEEL_DIFF_SMOOTHING_ALPHA` | `0.3` | EMA smoothing for wheel-differentiation acceleration (0 = off, 1 = heavy) |
 | `WHEEL_DIFF_GPS_CORR_WEIGHT` | `0.05` | Soft GPS correction weight per integration step (prevents drift) |
@@ -439,13 +441,11 @@ Options 1 and 2 are detected automatically from column names in the input file.
 ### Speed Estimation Priority (decision tree)
 
 ```
-Input file has speed_ref_kph column?
-    YES → Option 1: KF+RTS precomputed speed
-    NO  → Input file has speed_est_kph column?
-              YES → Option 2: Method 3 precomputed speed
-              NO  → ENABLE_KF_RTS_SPEED_ESTIMATION = 1?
-                        YES → Option 3: KF+RTS computed on-the-fly
-                        NO  → Option 4: delay-synchronized GPS/Racebox directly
+Input file has speed_ref_kph column?  (written by either KF+RTS or Method 3 preprocessing)
+    YES → Option 1: precomputed reference speed
+    NO  → ENABLE_KF_RTS_SPEED_ESTIMATION = 1?
+              YES → Option 2: KF+RTS computed on-the-fly
+              NO  → Option 3: delay-synchronized GPS/Racebox directly
 ```
 
 ---
@@ -460,11 +460,18 @@ Input file has speed_ref_kph column?
 | N+1 | Add new car |
 | N+2 | Delete a car |
 | N+3 | Compare two cars |
-| N+4 | **Fix input file time synchronization** — apply a manual time shift to GPS/Racebox channels |
-| N+5 | **Compute reference speed (KF+RTS)** — saves `<name>_with_ref_speed.csv` with `speed_ref_kph` column |
-| N+6 | **Compute speed & acceleration estimation (Method 3)** — saves `<name>_with_speed_est.csv` with `speed_est_kph` and `accel_est_mps2` columns. Hidden when `ENABLE_WHEEL_DIFF_SPEED_EST = 0`. |
-| N+7 | **Telemetry Viewer** — plot channels from input/output files over time |
-| N+8 | Quit |
+| N+4 | **Preprocess input file** — sub-menu with three options (see below) |
+| N+5 | **Telemetry Viewer** — plot channels from input/output files over time |
+| N+6 | Quit |
+
+#### Preprocess Input File sub-menu (N+4)
+
+| Sub-option | Action |
+|-----------|--------|
+| 1 | **Manual time shift** — apply a fixed offset to GPS/Racebox or sensor channels |
+| 2 | **Compute reference speed (KF+RTS)** — saves `<name>_with_ref_speed.csv` with `speed_ref_kph` column |
+| 3 | **Compute reference speed (Method 3)** — saves `<name>_with_ref_speed.csv` with `speed_ref_kph` + `accel_est_mps2` columns. Hidden when `ENABLE_WHEEL_DIFF_SPEED_EST = 0`. |
+| 0 | Cancel |
 
 ### Preprocessing Workflow for Brake Analysis
 

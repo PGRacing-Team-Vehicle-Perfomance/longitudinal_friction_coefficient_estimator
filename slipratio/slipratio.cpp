@@ -144,21 +144,22 @@ namespace fs = std::filesystem;
 // Speed Estimation Options for Brake-Event Slip Ratio Analysis
 // =========================
 // The following options control how vehicle reference speed is obtained during brake analysis.
+// Both preprocessing methods write to the same column (speed_ref_kph) so the analysis
+// does not need to distinguish between them.
+//
 // Priority order (highest to lowest):
 //
 //   Option 1 (highest): speed_ref_kph column in input file
-//                        Precomputed KF+RTS smoothed speed (from "Compute reference speed" menu).
+//                        Precomputed by either KF+RTS or Method 3 via the
+//                        "Preprocess input file" sub-menu.  Both methods write to the
+//                        same column so the algorithm treats them identically.
 //                        Detected automatically; no constant needed.
 //
-//   Option 2:            speed_est_kph column in input file
-//                        Precomputed Method 3 wheel-differentiation speed (from "Compute speed
-//                        estimation" menu). Detected automatically; no constant needed.
-//
-//   Option 3:            KF+RTS computed on-the-fly (ENABLE_KF_RTS_SPEED_ESTIMATION = 1)
+//   Option 2:            KF+RTS computed on-the-fly (ENABLE_KF_RTS_SPEED_ESTIMATION = 1)
 //                        2-state Kalman filter + RTS smoother using GPS/Racebox + accelerometer.
-//                        Runs when neither precomputed column is found. Default: enabled.
+//                        Runs when no precomputed column is found. Default: enabled.
 //
-//   Option 4 (fallback): Delay-synchronized GPS/Racebox speed directly
+//   Option 3 (fallback): Delay-synchronized GPS/Racebox speed directly
 //                        Used when all above options are unavailable or disabled.
 //                        GPS/Racebox delay correction (ENABLE_GPS_DELAY_AUTO_SYNC) is always
 //                        applied first, so the speed is properly time-synchronized.
@@ -167,7 +168,7 @@ namespace fs = std::filesystem;
 // Kalman filter + RTS smoother for brake reference speed (2-pass approach)
 // State: x = [v (m/s), b_a (m/s²)] where b_a is accelerometer bias (gravity leakage + sensor bias)
 #define ENABLE_KF_RTS_SPEED_ESTIMATION 1       // 1 = run KF+RTS for speed estimation when no speed_ref_kph column found
-                                               // 0 = skip KF+RTS; falls back to Option 4 (synchronized GPS/Racebox)
+                                               // 0 = skip KF+RTS; falls back to Option 3 (synchronized GPS/Racebox)
 #define KF_SPEED_PROCESS_NOISE_MPS2  0.5       // ax uncertainty σ_a (m/s²) – velocity process noise: Q_v = σ_a²·dt²
 #define KF_ACCEL_BIAS_NOISE_DENS     0.005     // bias random-walk spectral density σ_b (m/s²/√Hz): Q_b = σ_b²·dt
 #define KF_SPEED_MEAS_NOISE_MPS      0.3       // GPS/RaceBox speed noise (m/s) – sets R (base)
@@ -186,11 +187,11 @@ namespace fs = std::filesystem;
 // =========================
 // Estimates vehicle speed by differentiating the maximum wheel speed to obtain vehicle acceleration,
 // then integrating from a known initial speed (GPS/Racebox anchor) to produce a continuous estimate.
-// Produces both speed_est_kph and accel_est_mps2 columns in the output file.
-#define ENABLE_WHEEL_DIFF_SPEED_EST  1         // 1 = enable Method 3 in "Compute speed estimation" menu
+// Produces speed_ref_kph and accel_est_mps2 columns in the output file.
+// Both this method and KF+RTS write to speed_ref_kph so the downstream analysis is unified.
+#define ENABLE_WHEEL_DIFF_SPEED_EST  1         // 1 = show Method 3 option in "Preprocess input file" sub-menu
 #define USE_ESTIMATED_ACCEL_IN_ANALYSIS 0      // 1 = use accel_est_mps2 instead of measured ax in analysis
                                                //     (only when accel_est_mps2 column is present in file)
-                                               //     NOTE: speed estimation is always used when detected
 #define WHEEL_DIFF_SMOOTHING_ALPHA   0.3       // EMA alpha for wheel-differentiation acceleration (0=no smooth,1=heavy)
 #define WHEEL_DIFF_GPS_CORR_WEIGHT   0.05      // Weight for GPS speed correction per step (prevents drift)
 
@@ -4156,8 +4157,8 @@ void computeReferenceSpeedAndSave(const string& inputFilePath) {
 // =========================
 // Estimates vehicle speed by differentiating the fastest (non-locked) wheel speed to obtain
 // vehicle acceleration, then integrating from GPS/Racebox anchor speed.
-// Produces speed_est_kph and accel_est_mps2 columns.
-// Output file: <basename>_with_speed_est.csv
+// Produces speed_ref_kph and accel_est_mps2 columns (same column name as KF+RTS, unified).
+// Output file: <basename>_with_ref_speed.csv
 void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     cout << "\n=== Method 3 Speed & Acceleration Estimation (SAE 2002-01-2229) ===\n";
     cout << "File: " << inputFilePath << "\n\n";
@@ -4186,7 +4187,7 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
     int cBrakeFront   = findColByKey(header, { "front_brake_pressure", "brake_front" });
     int cBrakeRear    = findColByKey(header, { "rear_brake_pressure", "brake_rear" });
-    int cSpeedEst     = findColByKey(header, { "speed_est_kph" });
+    int cRefSpeed     = findColByKey(header, { "speed_ref_kph" });
     int cAccelEst     = findColByKey(header, { "accel_est_mps2" });
 
     if (cTime < 0) {
@@ -4206,8 +4207,8 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
         return;
     }
 
-    if (cSpeedEst >= 0 || cAccelEst >= 0) {
-        cout << "[INFO] Column 'speed_est_kph' or 'accel_est_mps2' already exists in this file.\n";
+    if (cRefSpeed >= 0 || cAccelEst >= 0) {
+        cout << "[INFO] Column 'speed_ref_kph' or 'accel_est_mps2' already exists in this file.\n";
         cout << "       No action taken.\n";
         in.close();
         return;
@@ -4491,7 +4492,7 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
                      ? inputFilePath.substr(lastSlash + 1, lastDot - lastSlash - 1)
                      : inputFilePath.substr(lastSlash + 1);
     string inputExt  = (lastDot != string::npos) ? inputFilePath.substr(lastDot) : "";
-    string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_with_speed_est.csv";
+    string outputFilePath = string(INPUT_FILES_DIR) + "/" + baseName + "_with_ref_speed.csv";
 
     cout << "Writing output file: " << outputFilePath << "\n";
 
@@ -4501,12 +4502,12 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
         return;
     }
 
-    // Header: original columns + speed_est_kph + accel_est_mps2
+    // Header: original columns + speed_ref_kph + accel_est_mps2
     for (size_t i = 0; i < header.size(); i++) {
         out << formatCSVField(header[i]);
         if (i < header.size() - 1) out << ",";
     }
-    out << ",speed_est_kph,accel_est_mps2\n";
+    out << ",speed_ref_kph,accel_est_mps2\n";
 
     // Data rows
     for (size_t i = 0; i < allRows.size(); i++) {
@@ -4523,17 +4524,17 @@ void computeWheelDiffSpeedAndSave(const string& inputFilePath) {
     out.close();
 
     cout << "\n-====================================================================¬\n";
-    cout << "|  SPEED ESTIMATION FILE SAVED SUCCESSFULLY                          |\n";
+    cout << "|  REFERENCE SPEED FILE SAVED SUCCESSFULLY (Method 3)                |\n";
     cout << "|====================================================================|\n";
     cout << "|  Original:  " << left << setw(55) << (baseName + inputExt) << "|\n";
-    cout << "|  Output:    " << setw(55) << (baseName + "_with_speed_est.csv") << "|\n";
-    cout << "|  Column 1:  speed_est_kph  (Method 3 integrated speed, km/h)       |\n";
-    cout << "|  Column 2:  accel_est_mps2 (wheel-differentiation accel, m/s2)     |\n";
+    cout << "|  Output:    " << setw(55) << (baseName + "_with_ref_speed.csv") << "|\n";
+    cout << "|  Column 1:  speed_ref_kph  (Method 3 integrated speed, km/h)      |\n";
+    cout << "|  Column 2:  accel_est_mps2 (wheel-differentiation accel, m/s2)    |\n";
     cout << "|  Rows:      " << setw(55) << to_string(allRows.size()) << "|\n";
     cout << "L====================================================================-\n\n";
     cout << "Use the output file as input for analysis.\n";
     cout << "Set USE_ESTIMATED_ACCEL_IN_ANALYSIS=1 to use accel_est_mps2 instead of measured ax.\n";
-    cout << "The program will always use speed_est_kph when detected for brake-event analysis.\n";
+    cout << "The program will detect 'speed_ref_kph' and use it for brake-event analysis.\n";
 }
 
 // =========================
@@ -6268,25 +6269,18 @@ for (size_t i = 0; i < savedCars.size(); i++) {
 cout << (savedCars.size() + 1) << " - Add new car\n";
 cout << (savedCars.size() + 2) << " - Delete a car\n";
 cout << (savedCars.size() + 3) << " - Compare cars\n";
-cout << (savedCars.size() + 4) << " - Fix input file time synchronization\n";
-cout << (savedCars.size() + 5) << " - Compute reference speed (KF+RTS)\n";
-if (ENABLE_WHEEL_DIFF_SPEED_EST) {
-    cout << (savedCars.size() + 6) << " - Compute speed & acceleration estimation (Method 3)\n";
-    cout << (savedCars.size() + 7) << " - Telemetry Viewer\n";
-    cout << (savedCars.size() + 8) << " - Quit\n\n";
-} else {
-    cout << (savedCars.size() + 6) << " - Telemetry Viewer\n";
-    cout << (savedCars.size() + 7) << " - Quit\n\n";
-}
+cout << (savedCars.size() + 4) << " - Preprocess input file\n";
+cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
+cout << (savedCars.size() + 6) << " - Quit\n\n";
 
 cout << "Select option: ";
 int choice;
 cin >> choice;
 cin.ignore();
 
-int quitOption   = ENABLE_WHEEL_DIFF_SPEED_EST ? (int)(savedCars.size() + 8) : (int)(savedCars.size() + 7);
-int tvOption     = ENABLE_WHEEL_DIFF_SPEED_EST ? (int)(savedCars.size() + 7) : (int)(savedCars.size() + 6);
-int method3Option = (int)(savedCars.size() + 6);  // only valid when ENABLE_WHEEL_DIFF_SPEED_EST
+int quitOption   = (int)(savedCars.size() + 6);
+int tvOption     = (int)(savedCars.size() + 5);
+int preprocessOption = (int)(savedCars.size() + 4);
 
 if (choice == quitOption) {
     cout << "Exiting...\n";
@@ -6299,10 +6293,30 @@ if (choice == tvOption) {
     return 0;
 }
 
-if (ENABLE_WHEEL_DIFF_SPEED_EST && choice == method3Option) {
-    // COMPUTE METHOD 3 SPEED & ACCELERATION ESTIMATION
-    vector<string> inputFiles = listInputFiles();
+if (choice == preprocessOption) {
+    // PREPROCESS INPUT FILE sub-menu
+    cout << "\n-====================================================================¬\n";
+    cout << "|  Preprocess Input File                                             |\n";
+    cout << "|====================================================================|\n";
+    cout << "|  1 - Manual time shift (channel synchronization)                  |\n";
+    cout << "|  2 - Compute reference speed (KF+RTS smoother)                    |\n";
+    if (ENABLE_WHEEL_DIFF_SPEED_EST) {
+        cout << "|  3 - Compute reference speed (Method 3: wheel differentiation)    |\n";
+    }
+    cout << "|  0 - Cancel                                                        |\n";
+    cout << "L====================================================================-\n";
+    cout << "Choice: ";
+    int subChoice;
+    cin >> subChoice;
+    cin.ignore();
 
+    if (subChoice == 0) return 0;
+    if (subChoice < 1 || subChoice > (ENABLE_WHEEL_DIFF_SPEED_EST ? 3 : 2)) {
+        cout << "Invalid choice.\n";
+        return 1;
+    }
+
+    vector<string> inputFiles = listInputFiles();
     if (inputFiles.empty()) {
         cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
         cout << "Press Enter to continue...";
@@ -6310,12 +6324,11 @@ if (ENABLE_WHEEL_DIFF_SPEED_EST && choice == method3Option) {
         return 0;
     }
 
-    cout << "\nSelect input file for Method 3 speed & acceleration estimation:\n";
+    cout << "\nSelect input file:\n";
     for (size_t i = 0; i < inputFiles.size(); i++) {
         cout << (i + 1) << " - " << inputFiles[i] << "\n";
     }
     cout << "Choice: ";
-
     int fileChoice;
     cin >> fileChoice;
     cin.ignore();
@@ -6326,76 +6339,15 @@ if (ENABLE_WHEEL_DIFF_SPEED_EST && choice == method3Option) {
     }
 
     string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
-    computeWheelDiffSpeedAndSave(selectedFile);
 
-    cout << "\nPress Enter to continue...";
-    cin.get();
-    return 0;
-}
-
-if (choice == savedCars.size() + 5) {
-    // COMPUTE REFERENCE SPEED
-    vector<string> inputFiles = listInputFiles();
-
-    if (inputFiles.empty()) {
-        cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
-        cout << "Press Enter to continue...";
-        cin.get();
-        return 0;
+    if (subChoice == 1) {
+        fixInputFileTimeSynchronization(selectedFile);
+    } else if (subChoice == 2) {
+        computeReferenceSpeedAndSave(selectedFile);
+    } else if (subChoice == 3 && ENABLE_WHEEL_DIFF_SPEED_EST) {
+        computeWheelDiffSpeedAndSave(selectedFile);
     }
 
-    cout << "\nSelect input file for reference speed computation:\n";
-    for (size_t i = 0; i < inputFiles.size(); i++) {
-        cout << (i + 1) << " - " << inputFiles[i] << "\n";
-    }
-    cout << "Choice: ";
-
-    int fileChoice;
-    cin >> fileChoice;
-    cin.ignore();
-
-    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
-
-    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
-    computeReferenceSpeedAndSave(selectedFile);
-
-    cout << "\nPress Enter to continue...";
-    cin.get();
-    return 0;
-}
-
-if (choice == savedCars.size() + 4) {
-    // FIX INPUT FILE TIME SYNCHRONIZATION
-    vector<string> inputFiles = listInputFiles();
-    
-    if (inputFiles.empty()) {
-        cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
-        cout << "Press Enter to continue...";
-        cin.get();
-        return 0;
-    }
-    
-    cout << "\nSelect input file to fix:\n";
-    for (size_t i = 0; i < inputFiles.size(); i++) {
-        cout << (i + 1) << " - " << inputFiles[i] << "\n";
-    }
-    cout << "Choice: ";
-    
-    int fileChoice;
-    cin >> fileChoice;
-    cin.ignore();
-    
-    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
-    
-    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
-    fixInputFileTimeSynchronization(selectedFile);
-    
     cout << "\nPress Enter to continue...";
     cin.get();
     return 0;
@@ -6668,8 +6620,7 @@ CarData currentCar;
         vector<double> wfl_kph, wfr_kph, wrl_kph, wrr_kph;
         vector<double> gps_speed_kph;
         vector<double> racebox_speed_kph;  // Racebox speed channel (delay-corrected)
-        vector<double> ref_speed_kph;      // Precomputed reference speed (KF+RTS), from speed_ref_kph column
-        vector<double> speed_est_kph;      // Method 3 estimated speed, from speed_est_kph column
+        vector<double> ref_speed_kph;      // Precomputed reference speed (KF+RTS or Method 3), from speed_ref_kph column
         vector<double> accel_est_mps2;     // Method 3 estimated acceleration, from accel_est_mps2 column
         vector<int> gear;
         vector<double> rpm, gearChangeTime;
@@ -6678,9 +6629,8 @@ CarData currentCar;
         bool hasWheelSpeeds;
         bool hasGear, hasRPM, hasGearChangeTime;
         bool hasGPSSpeed, hasRaceboxSpeed;  // Speed source flags
-        bool hasRefSpeed;                   // true when speed_ref_kph column was found in input file
-        bool hasSpeedEst;                   // true when speed_est_kph column was found in input file
-        bool hasAccelEst;                   // true when accel_est_mps2 column was found in input file
+        bool hasRefSpeed;                   // true when speed_ref_kph column was found (KF+RTS or Method 3)
+        bool hasAccelEst;                   // true when accel_est_mps2 column was found
         int validSamples;
 
         // Gear shift state tracking for auto mode
@@ -6727,8 +6677,7 @@ CarData currentCar;
         int cTPS = findColByKey(header, { "tps", "throttle" });
         int cGPSSpeed = findColByKey(header, { "speed_gps", "gps_speed" });
         int cRaceboxSpeed = findColByKey(header, { "speed_racebox" });
-        int cRefSpeedCol = findColByKey(header, { "speed_ref_kph" });
-        int cSpeedEstCol  = findColByKey(header, { "speed_est_kph" });
+        int cRefSpeedCol = findColByKey(header, { "speed_ref_kph", "speed_est_kph" });
         int cAccelEstCol  = findColByKey(header, { "accel_est_mps2" });
         int cGear = findColByKey(header, { "gear", "gear_ecumaster" });
         int cRPM = findColByKey(header, { "rpm", "engine_rpm", "engine_speed" });
@@ -6750,19 +6699,16 @@ CarData currentCar;
         bool hasGPSSpeed = (cGPSSpeed >= 0);
         bool hasRaceboxSpeed = (cRaceboxSpeed >= 0);
         bool hasRefSpeed = (cRefSpeedCol >= 0);
-        bool hasSpeedEst = (cSpeedEstCol >= 0);
         bool hasAccelEst = (cAccelEstCol >= 0);
         
-        // Log whether precomputed speed columns were found
+        // Log whether precomputed speed column was found
         if (hasRefSpeed) {
             cout << "[INFO] " << selectedFile << ": 'speed_ref_kph' column found - will use precomputed reference speed (skipping KF computation).\n";
-        } else if (hasSpeedEst) {
-            cout << "[INFO] " << selectedFile << ": 'speed_est_kph' column found - will use Method 3 estimated speed for brake analysis.\n";
         } else {
             if (ENABLE_KF_RTS_SPEED_ESTIMATION) {
-                cout << "[INFO] " << selectedFile << ": No precomputed speed column - will compute reference speed using KF+RTS smoother (Option 3).\n";
+                cout << "[INFO] " << selectedFile << ": No precomputed speed column - will compute reference speed using KF+RTS smoother (Option 2).\n";
             } else {
-                cout << "[INFO] " << selectedFile << ": No precomputed speed column and KF+RTS disabled - will use delay-synchronized GPS/Racebox speed directly (Option 4 fallback).\n";
+                cout << "[INFO] " << selectedFile << ": No precomputed speed column and KF+RTS disabled - will use delay-synchronized GPS/Racebox speed directly (Option 3 fallback).\n";
             }
         }
         if (hasAccelEst && USE_ESTIMATED_ACCEL_IN_ANALYSIS) {
@@ -6801,7 +6747,7 @@ CarData currentCar;
         SparseChannel sparseGpsSpeed, sparseRaceboxSpeed, sparseTps, sparseRpm, sparseGct;
         SparseChannel sparseBrakeFront, sparseBrakeRear;
         SparseChannel sparseGyroZ, sparseYawFront, sparseYawRear;
-        SparseChannel sparseRefSpeed, sparseSpeedEst, sparseAccelEst;
+        SparseChannel sparseRefSpeed, sparseAccelEst;
         SparseChannelInt sparseGear;
         
         double t0_ms = 0.0;
@@ -6875,13 +6821,9 @@ CarData currentCar;
             }
 
             // Read precomputed reference speed column if available (in km/h)
+            // Both KF+RTS and Method 3 write to 'speed_ref_kph'; old 'speed_est_kph' treated as alias.
             if (hasRefSpeed && cRefSpeedCol >= 0 && cRefSpeedCol < (int)row.size() && toDouble(row[cRefSpeedCol], tmp)) {
                 sparseRefSpeed.addSample(tsec, tmp);
-            }
-
-            // Read Method 3 estimated speed column if available (in km/h)
-            if (hasSpeedEst && cSpeedEstCol >= 0 && cSpeedEstCol < (int)row.size() && toDouble(row[cSpeedEstCol], tmp)) {
-                sparseSpeedEst.addSample(tsec, tmp);
             }
 
             // Read Method 3 estimated acceleration column if available (in m/s2)
@@ -7110,7 +7052,6 @@ CarData currentCar;
         fd.hasGPSSpeed = hasGPSSpeed;
         fd.hasRaceboxSpeed = hasRaceboxSpeed;
         fd.hasRefSpeed = hasRefSpeed;
-        fd.hasSpeedEst = hasSpeedEst;
         fd.hasAccelEst = hasAccelEst;
 
         fd.t_s = uniformTime;
@@ -7124,12 +7065,8 @@ CarData currentCar;
         // Racebox speed is also always interpolated when available
         fd.racebox_speed_kph = interpolateSparseChannel(sparseRaceboxSpeed, uniformTime, 0.0);
 
-        // Precomputed reference speed (from speed_ref_kph column): interpolated when available
+        // Precomputed reference speed (from speed_ref_kph column, produced by either KF+RTS or Method 3):
         fd.ref_speed_kph = hasRefSpeed ? interpolateSparseChannel(sparseRefSpeed, uniformTime, 0.0)
-                                       : vector<double>(uniformTime.size(), 0.0);
-
-        // Method 3 estimated speed (from speed_est_kph column): interpolated when available
-        fd.speed_est_kph = hasSpeedEst ? interpolateSparseChannel(sparseSpeedEst, uniformTime, 0.0)
                                        : vector<double>(uniformTime.size(), 0.0);
 
         // Method 3 estimated acceleration (from accel_est_mps2 column): interpolated when available
@@ -7537,10 +7474,9 @@ CarData currentCar;
             // State: x = [v (m/s), b_a (m/s²)].  Eliminates lag from GPS/RaceBox during braking.
             // Adaptive R: inflates measurement noise when braking + large innovation detected.
             // Priority order for reference speed:
-            //   1. speed_ref_kph column (KF+RTS precomputed) - always preferred
-            //   2. speed_est_kph column (Method 3 precomputed) - used when speed_ref_kph absent
-            //   3. KF+RTS computed on-the-fly (if ENABLE_KF_RTS_SPEED_ESTIMATION=1)
-            //   4. Direct GPS/Racebox speed (if KF disabled and no precomputed column)
+            //   1. speed_ref_kph column (precomputed by KF+RTS or Method 3) - always preferred
+            //   2. KF+RTS computed on-the-fly (if ENABLE_KF_RTS_SPEED_ESTIMATION=1)
+            //   3. Direct GPS/Racebox speed (if KF disabled and no precomputed column)
             vector<double> vRefSmoothed_mps(fd.t_s.size(), 0.0);
             // vRefBelowWheelSpeed[i] = true when the raw KF speed was below max wheel speed before
             // clamping (physically impossible → sample is rejected from slip analysis).
@@ -7569,16 +7505,10 @@ CarData currentCar;
             if (ENABLE_BRAKE_SLIP_ANALYSIS && fd.hasWheelSpeeds) {
                 if (fd.hasRefSpeed) {
                     // Use precomputed reference speed from 'speed_ref_kph' column
+                    // (produced by either KF+RTS or Method 3 preprocessing)
                     cout << "[INFO] Using precomputed reference speed from 'speed_ref_kph' column.\n";
                     for (size_t i = 0; i < fd.t_s.size(); i++) {
                         vRefSmoothed_mps[i] = fd.ref_speed_kph[i] * KPH_TO_MPS;
-                    }
-                    applyWheelClamp();
-                } else if (fd.hasSpeedEst) {
-                    // Use Method 3 estimated speed from 'speed_est_kph' column
-                    cout << "[INFO] Using Method 3 estimated speed from 'speed_est_kph' column.\n";
-                    for (size_t i = 0; i < fd.t_s.size(); i++) {
-                        vRefSmoothed_mps[i] = fd.speed_est_kph[i] * KPH_TO_MPS;
                     }
                     applyWheelClamp();
                 } else if (ENABLE_KF_RTS_SPEED_ESTIMATION) {
@@ -7746,10 +7676,10 @@ CarData currentCar;
                 }
                 }  // end ENABLE_KF_RTS_SPEED_ESTIMATION path
                 else {
-                    // Option 4 (fallback): use delay-synchronized GPS/Racebox speed directly.
+                    // Option 3 (fallback): use delay-synchronized GPS/Racebox speed directly.
                     // GPS/Racebox timestamps were already shifted by ENABLE_GPS_DELAY_AUTO_SYNC
                     // earlier in the pipeline, so this speed is properly time-synchronized.
-                    cout << "[INFO] Using delay-synchronized GPS/Racebox speed directly for brake reference (Option 4 fallback).\n";
+                    cout << "[INFO] Using delay-synchronized GPS/Racebox speed directly for brake reference (Option 3 fallback).\n";
                     for (size_t i = 0; i < fd.t_s.size(); i++) {
                         double vDirect_kph = 0.0;
                         if (USE_RACEBOX_SPEED_FOR_BRAKE_REF && fd.hasRaceboxSpeed &&
