@@ -1,0 +1,21 @@
+#pragma once
+#include <vector>
+#include <string>
+#include "constants.cpp"
+
+class ui
+{
+	std::vector<std::string> savedCars;
+	std::vector<std::string> getSavedCars();
+	vector<string> fileList;
+	vector<string> getFileList();
+
+	bool deleteCarData(const std::string& carName);
+	void deleteCar();
+
+	string getInputFile();
+public:
+	std::string getCarFilePath(const std::string& carName);
+	void mainMenu();
+};
+

@@ -1,0 +1,125 @@
+#include "car.h"
+
+void car::addCoastdownSample(double speed, double force)
+{
+    coastdown_samples[0].push_back(speed);
+    coastdown_samples[1].push_back(force);
+}
+
+bool car::fitTotalDragABC(const std::vector<double>& speeds, const std::vector<double>& forces, double& a, double& b, double& c)
+{
+    if (speeds.size() < 12) return false;
+
+    double S0 = 0, S1 = 0, S2 = 0, S3 = 0, S4 = 0;
+    double T0 = 0, T1 = 0, T2 = 0;
+
+    for (size_t i = 0; i < speeds.size(); i++) {
+        double x = speeds[i];
+        double y = forces[i];
+        double x2 = x * x;
+        S0 += 1.0;
+        S1 += x;
+        S2 += x2;
+        S3 += x2 * x;
+        S4 += x2 * x2;
+
+        T0 += y;
+        T1 += x * y;
+        T2 += x2 * y;
+    }
+
+    double M[3][3] = {
+        {S0, S1, S2},
+        {S1, S2, S3},
+        {S2, S3, S4}
+    };
+    double bb[3] = { T0, T1, T2 };
+    double xx[3];
+
+    if (!solve3x3(M, bb, xx)) return false;
+
+    a = xx[0];
+    b = xx[1];
+    c = xx[2];
+    return true;
+}
+
+bool car::fitTotalDragAB(const std::vector<double>& speeds, const std::vector<double>& forces, double& a, double& b)
+{
+    if (speeds.size() < 6) return false;
+
+    // Subtract known drag force from measured force
+    // F_rolling = F_total - F_drag
+    // Fit: F_rolling = A + B*v
+
+    double S0 = 0, S1 = 0, S2 = 0;
+    double T0 = 0, T1 = 0;
+
+    for (size_t i = 0; i < speeds.size(); i++) {
+        double x = speeds[i];
+        double F_drag = this->calcDragForce(x);
+        double F_rolling = forces[i] - F_drag;
+
+        S0 += 1.0;
+        S1 += x;
+        S2 += x * x;
+
+        T0 += F_rolling;
+        T1 += x * F_rolling;
+    }
+
+    double M[2][2] = {
+        {S0, S1},
+        {S1, S2}
+    };
+    double bb[2] = { T0, T1 };
+    double xx[2];
+
+    if (!solve2x2(M, bb, xx)) return false;
+
+    a = xx[0];
+    b = xx[1];
+    return true;
+}
+
+inline double car::calcDragForce(double speed)
+{
+    if (cda == NOT_DEFINED) return 0;
+    double v_mps = speed * KPH_TO_MPS;
+
+	return 0.5 * cda * AIR_DENSITY * v_mps * v_mps;
+}
+
+inline double car::calcTotalDrag(double speed)
+{
+    if (drag_a == NOT_DEFINED)
+    {
+        if (cda == NOT_DEFINED)
+            fitTotalDragABC(coastdown_samples[0], coastdown_samples[1], drag_a, drag_b, drag_c);
+        else
+            fitTotalDragAB(coastdown_samples[0], coastdown_samples[1], drag_a, drag_b);
+    }
+    if (cda == NOT_DEFINED)
+    {
+        return drag_a + drag_b * speed + drag_c * speed * speed;
+    }
+    else
+		return drag_a + drag_b * speed + calcDragForce(speed);
+}
+
+inline double car::calcDownForce(double speed)
+{
+    if (cla == NOT_DEFINED) return 0.0;
+	double v_mps = speed * KPH_TO_MPS;
+
+	return 0.5 * cla * AIR_DENSITY * v_mps * v_mps;
+}
+
+inline double car::calcDownForce(double speed, axle axle)
+{
+	if (cla == NOT_DEFINED) return 0.0;
+
+	double aero_dist = axle == FRONT ? (1.0 - cg_dist_front / wheelbase) : (cg_dist_front / wheelbase);
+
+    return calcDownForce(speed) * aero_dist;
+}

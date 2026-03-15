@@ -1,0 +1,19 @@
+# Brake slip sample/event rejection log
+# Rejection reasons:
+#   vref_below_wheel  : KF v_ref < max wheel speed (physically impossible)
+#   speed_below_min   : v_ref < BRAKE_STATE_MIN_SPEED during active braking
+#   rls_not_init      : RLS not yet initialized (first sample of event)
+#   rls_convergence   : RLS convergence filter dropped sample (initial period or high P)
+#   event_too_short   : event duration < MIN_BRAKE_EVENT_DURATION
+# Per-wheel format: :FL:N:FR:N:RL:N:RR:N
+# Generated: 2026-03-01 16:05:16
+ar-bl-19-1721_corrected.csv,vref_below_wheel=total:700:FL:171:FR:171:RL:179:RR:179,speed_below_min=total:4:FL:1:FR:1:RL:1:RR:1,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:200:FL:47:FR:47:RL:53:RR:53,event_too_short_evts=28,event_too_short_samples=26:FL:7/4:FR:7/4:RL:7/9:RR:7/9
+as-25-1605.csv,vref_below_wheel=total:798:FL:179:FR:179:RL:220:RR:220,speed_below_min=total:12:FL:2:FR:2:RL:4:RR:4,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:54:FL:10:FR:10:RL:17:RR:17,event_too_short_evts=34,event_too_short_samples=0:FL:8/0:FR:8/0:RL:9/0:RR:9/0
+as-25-1739.csv,vref_below_wheel=total:826:FL:199:FR:199:RL:214:RR:214,speed_below_min=total:0:FL:0:FR:0:RL:0:RR:0,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:490:FL:118:FR:118:RL:127:RR:127,event_too_short_evts=36,event_too_short_samples=8:FL:9/2:FR:9/2:RL:9/2:RR:9/2
+as-25-1757.csv,vref_below_wheel=total:1586:FL:386:FR:386:RL:407:RR:407,speed_below_min=total:0:FL:0:FR:0:RL:0:RR:0,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:298:FL:74:FR:74:RL:75:RR:75,event_too_short_evts=24,event_too_short_samples=0:FL:6/0:FR:6/0:RL:6/0:RR:6/0
+as-25-1815.csv,vref_below_wheel=total:430:FL:106:FR:106:RL:109:RR:109,speed_below_min=total:0:FL:0:FR:0:RL:0:RR:0,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:50:FL:12:FR:12:RL:13:RR:13,event_too_short_evts=16,event_too_short_samples=10:FL:4/2:FR:4/2:RL:4/3:RR:4/3
+as-bl-19-1537.csv,vref_below_wheel=total:952:FL:237:FR:237:RL:239:RR:239,speed_below_min=total:12:FL:3:FR:3:RL:3:RR:3,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:780:FL:179:FR:179:RL:211:RR:211,event_too_short_evts=44,event_too_short_samples=148:FL:11/32:FR:11/32:RL:11/42:RR:11/42
+as-bl-19-1549_corrected.csv,vref_below_wheel=total:330:FL:80:FR:80:RL:85:RR:85,speed_below_min=total:4:FL:1:FR:1:RL:1:RR:1,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:172:FL:32:FR:32:RL:54:RR:54,event_too_short_evts=20,event_too_short_samples=8:FL:4/0:FR:4/0:RL:6/4:RR:6/4
+as-bl-19-1702.csv,vref_below_wheel=total:84:FL:16:FR:16:RL:26:RR:26,speed_below_min=total:0:FL:0:FR:0:RL:0:RR:0,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:446:FL:100:FR:100:RL:123:RR:123,event_too_short_evts=24,event_too_short_samples=56:FL:5/16:FR:5/16:RL:7/12:RR:7/12
+as-bl-19-1709_corrected.csv,vref_below_wheel=total:602:FL:149:FR:149:RL:152:RR:152,speed_below_min=total:2:FL:0:FR:0:RL:1:RR:1,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:244:FL:57:FR:57:RL:65:RR:65,event_too_short_evts=30,event_too_short_samples=16:FL:7/3:FR:7/3:RL:8/5:RR:8/5
+as-bl-19-1715_corrected.csv,vref_below_wheel=total:690:FL:165:FR:165:RL:180:RR:180,speed_below_min=total:0:FL:0:FR:0:RL:0:RR:0,rls_not_init=total:0:FL:0:FR:0:RL:0:RR:0,rls_convergence=total:252:FL:57:FR:57:RL:69:RR:69,event_too_short_evts=32,event_too_short_samples=24:FL:8/3:FR:8/3:RL:8/9:RR:8/9

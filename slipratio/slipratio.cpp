@@ -11,6 +11,10 @@
 #include <filesystem>
 #include <deque>  // DODANE
 
+#include "car.h"
+#include "math_helper.cpp"
+#include "constants.cpp"
+
 using namespace std;
 namespace fs = std::filesystem;
 
@@ -18,37 +22,15 @@ namespace fs = std::filesystem;
 // USER CONSTANTS (EDIT THESE)
 // =========================
 
-#define SPEED_INPUT_IS_KPH 1          // 1 if wheel speed channels are in km/h, 0 if already m/s
-#define ACCEL_INPUT_IS_G   1          // 1 if accelerometer_racebox_x is in g, 0 if m/s^2
-
-#define VEHICLE_MASS_KG    280.0 // 210 car + 70 driver
-#define WHEELBASE_M        1.528
-#define CG_HEIGHT_M        0.33
-#define CG_DIST_FRONT      0.48
-#define CG_TO_FRONT_M      (WHEELBASE_M * (1 - CG_DIST_FRONT)) // distance from CG to front axle (Lf)
-#define CG_TO_REAR_M       (WHEELBASE_M - CG_TO_FRONT_M) // Lr
-
 // Aerodynamics - DOWNFORCE (affects load transfer, not drag!)
-#define USE_KNOWN_DOWNFORCE 1         // 1 = use known downforce formula, 0 = ignore downforce
-#define AERO_CLA           3.73        // Lift coefficient * reference area in m2 - DOWNFORCE
-#define AERO_DIST_FRONT    0.51
 #define AERO_DIST          (1 - AERO_DIST_FRONT)       // Aerodynamic distribution to rear axle 
-#define AIR_DENSITY        1.225      // kg/m3 (sea level, 15°C)
-
-// Aerodynamics - DRAG (affects coastdown resistance)
-#define USE_KNOWN_DRAG     0          // 1 = use known drag formula, 0 = fit from coastdown
-#define AERO_CDA           1.56          // Drag coefficient x Area (m2) - total CdA of vehicle
 
 // PREDEFINED TOTAL DRAG
-#define USE_PREDEFINED_ROAD_LOAD  1   // 1 = use predefined A,B,C below, 0 = fit from data
+#define USE_PREDEFINED_ROAD_LOAD  0   // 1 = use predefined A,B,C below, 0 = fit from data
 
 #define PREDEFINED_ROAD_LOAD_A    0 // 152.249    // Constant term [N] (rolling resistance base)
 #define PREDEFINED_ROAD_LOAD_B    0 // 10.7115     // Linear term [N/(km/h)] (speed-dependent rolling)
 #define PREDEFINED_ROAD_LOAD_C    0    // Quadratic term [N/(km/h)2] (aero drag if USE_KNOWN_DRAG=0)
-
-// Unit conversion
-#define MPS_TO_KPH 3.6
-#define KPH_TO_MPS (1.0 / 3.6)
 
 // =========================
 // Rotational Inertia Configuration
@@ -95,10 +77,10 @@ namespace fs = std::filesystem;
 #define WHEEL_INERTIA_REAR           0.35      // Rear wheel rotational inertia IR
 
 // Brake system constants (for torque calculation)
-#define BRAKE_MU_PAD                 0.5      // Brake pad friction coefficient
+#define BRAKE_MU_PAD                 0.6      // Brake pad friction coefficient
 #define BRAKE_PISTON_AREA_FRONT      0.0019625    // Front brake piston area (m2)
 #define BRAKE_PISTON_AREA_REAR       0.00098125    // Rear brake piston area (m2)
-#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.0755      // Front brake disc effective radius (m)
+#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.075      // Front brake disc effective radius (m)
 #define BRAKE_EFFECTIVE_RADIUS_REAR  0.072     // Rear brake disc effective radius (m)
 
 // RLS algorithm initialization
@@ -121,7 +103,6 @@ namespace fs = std::filesystem;
 #define MIN_BRAKE_EVENT_DURATION     2.0       // Minimum event duration (seconds) to be considered valid
 
 // Brake event state machine thresholds
-#define BRAKE_PRESSURE_ON_THRESHOLD  2.0       // Pressure to enter BrakeApply state (bar)
 #define BRAKE_PRESSURE_OFF_THRESHOLD 0.1       // Pressure to end event (bar)
 #define BRAKE_DPDT_ON_THRESHOLD      5.0       // dp/dt to detect apply phase (bar/s)
 #define BRAKE_DPDT_OFF_THRESHOLD     -5.0      // dp/dt to detect release phase (bar/s)
@@ -206,16 +187,8 @@ namespace fs = std::filesystem;
 #define COASTDOWN_MAX_ABS_YAW_RATE     0.5    // Maximum absolute yaw rate (deg/s)
 
 // OPTIONAL: Input data interpolation (0 = disabled, 1 = enabled)
-#define USE_DATA_INTERPOLATION        1          // 1 = interpolate input data to uniform sample rate
-#define AUTO_DETECT_SAMPLE_RATE       1          // 1 = auto-detect sample rate from input data, 0 = use defined below
-#define INTERPOLATION_SAMPLE_RATE_HZ  100        // Target sample rate in Hz (e.g., 100 = 10ms intervals)
-#define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
 
 // OPTIONAL: Auto-detect GPS speed delay and shift before interpolation
-#define ENABLE_GPS_DELAY_AUTO_SYNC    1          // 1 = estimate GPS delay vs wheel/accel, 0 = disable
-#define GPS_DELAY_MAX_SEC             2.0        // Max absolute delay to search (seconds)
-#define GPS_DELAY_MIN_SPEED_KPH       5.0        // Minimum speed for correlation (km/h)
-#define GPS_DELAY_MIN_SAMPLES         250         // Minimum samples for delay estimation
 
 // Racebox speed configuration
 // OPTIONAL: Use speed_racebox instead of GPS speed for brake reference velocity
@@ -278,13 +251,6 @@ namespace fs = std::filesystem;
 
 // All 3D plots now use unified_plot_data.csv (exported by custom plot system)
 #define UNIFIED_DATA_FILE "unified_plot_data.csv"
-
-// Directories
-#define CAR_DATA_DIR       "car_data"
-#define INPUT_FILES_DIR    "input_files"
-
-// Gravity
-#define G_MPS2 9.80665
 
 // =========================
 // Car Data Structure (REFACTORED - stores raw data points)
@@ -1077,16 +1043,6 @@ static inline double calcDragForce(double v_kph) {
     return 0.5 * AERO_CDA * AIR_DENSITY * v_mps * v_mps;
 }
 
-/*
-static inline double calcAeroForce(double v_kph) {
-    if (!USE_KNOWN_AERO) return 0.0;
-    
-    double v_mps = v_kph * KPH_TO_MPS;
-    // F_aero = 0.5 * CLA * rho * v^2 * aero_dist
-    return 0.5 * AERO_CLA * AIR_DENSITY * v_mps * v_mps * AERO_DIST;
-}
-*/
-
 // =========================
 // CSV parsing helpers
 // =========================
@@ -1191,43 +1147,6 @@ static vector<int> findAllColsByKey(const vector<string>& header, const vector<s
     return cols;
 }
 
-// =========================
-// Simple 3x3 solver (Gaussian elimination)
-// =========================
-
-static bool solve3x3(double A[3][3], double b[3], double x[3]) {
-    double M[3][4];
-    for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) M[r][c] = A[r][c];
-        M[r][3] = b[r];
-    }
-
-    for (int col = 0; col < 3; col++) {
-        int pivot = col;
-        for (int r = col + 1; r < 3; r++) {
-            if (fabs(M[r][col]) > fabs(M[pivot][col])) pivot = r;
-        }
-        if (fabs(M[pivot][col]) < 1e-12) return false;
-        if (pivot != col) {
-            for (int c = col; c < 4; c++) swap(M[col][c], M[pivot][c]);
-        }
-
-        double div = M[col][col];
-        for (int c = col; c < 4; c++) M[col][c] /= div;
-
-        for (int r = 0; r < 3; r++) {
-            if (r == col) continue;
-            double factor = M[r][col];
-            for (int c = col; c < 4; c++) M[r][c] -= factor * M[col][c];
-        }
-    }
-
-    x[0] = M[0][3];
-    x[1] = M[1][3];
-    x[2] = M[2][3];
-    return true;
-}
-
 static bool fitTotalDragABC(const vector<double>& v_kph, const vector<double>& F, double& A0, double& B0, double& C0) {
     if (v_kph.size() < 12) return false;
 
@@ -1262,19 +1181,6 @@ static bool fitTotalDragABC(const vector<double>& v_kph, const vector<double>& F
     A0 = xx[0];
     B0 = xx[1];
     C0 = xx[2];
-    return true;
-}
-
-// =========================
-// Simple 2x2 solver (for rolling resistance only fit)
-// =========================
-
-static bool solve2x2(double A[2][2], double b[2], double x[2]) {
-    double det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
-    if (fabs(det) < 1e-12) return false;
-    
-    x[0] = (b[0] * A[1][1] - b[1] * A[0][1]) / det;
-    x[1] = (A[0][0] * b[1] - A[1][0] * b[0]) / det;
     return true;
 }
 
@@ -1898,7 +1804,6 @@ static int estimateGpsDelaySamples(const vector<double>& wheelSpeed,
 // =========================
 
 // Configuration for gap detection
-#define MAX_INTERPOLATION_GAP_SEC  2.0  // Mark as invalid if gap > 2 seconds
 
 struct SparseChannel {
     vector<double> times;
@@ -6256,189 +6161,189 @@ void generateCustomBrake3DPlot(const string& carName, const string& dataFile,
 // =========================
 
 int main() {
-ensureCarDataDirectory();
+    ensureCarDataDirectory();
 
-cout << "=== Slip Ratio Analysis Tool ===\n\n";
+    cout << "=== Slip Ratio Analysis Tool ===\n\n";
 
-vector<string> savedCars = listSavedCars();
+    vector<string> savedCars = listSavedCars();
 
-cout << "Available cars:\n";
-for (size_t i = 0; i < savedCars.size(); i++) {
-    cout << (i + 1) << " - " << savedCars[i] << "\n";
-}
-cout << (savedCars.size() + 1) << " - Add new car\n";
-cout << (savedCars.size() + 2) << " - Delete a car\n";
-cout << (savedCars.size() + 3) << " - Compare cars\n";
-cout << (savedCars.size() + 4) << " - Preprocess input file\n";
-cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
-cout << (savedCars.size() + 6) << " - Quit\n\n";
-
-cout << "Select option: ";
-int choice;
-cin >> choice;
-cin.ignore();
-
-int quitOption   = (int)(savedCars.size() + 6);
-int tvOption     = (int)(savedCars.size() + 5);
-int preprocessOption = (int)(savedCars.size() + 4);
-
-if (choice == quitOption) {
-    cout << "Exiting...\n";
-    return 0;
-}
-
-if (choice == tvOption) {
-    // TELEMETRY VIEWER
-    telemetryViewerMenu();
-    return 0;
-}
-
-if (choice == preprocessOption) {
-    // PREPROCESS INPUT FILE sub-menu
-    cout << "\n-====================================================================¬\n";
-    cout << "|  Preprocess Input File                                             |\n";
-    cout << "|====================================================================|\n";
-    cout << "|  1 - Manual time shift (channel synchronization)                  |\n";
-    cout << "|  2 - Compute reference speed (KF+RTS smoother)                    |\n";
-    if (ENABLE_WHEEL_DIFF_SPEED_EST) {
-        cout << "|  3 - Compute reference speed (Method 3: wheel differentiation)    |\n";
+    cout << "Available cars:\n";
+    for (size_t i = 0; i < savedCars.size(); i++) {
+        cout << (i + 1) << " - " << savedCars[i] << "\n";
     }
-    cout << "|  0 - Cancel                                                        |\n";
-    cout << "L====================================================================-\n";
-    cout << "Choice: ";
-    int subChoice;
-    cin >> subChoice;
+    cout << (savedCars.size() + 1) << " - Add new car\n";
+    cout << (savedCars.size() + 2) << " - Delete a car\n";
+    cout << (savedCars.size() + 3) << " - Compare cars\n";
+    cout << (savedCars.size() + 4) << " - Preprocess input file\n";
+    cout << (savedCars.size() + 5) << " - Telemetry Viewer\n";
+    cout << (savedCars.size() + 6) << " - Quit\n\n";
+
+    cout << "Select option: ";
+    int choice;
+    cin >> choice;
     cin.ignore();
 
-    if (subChoice == 0) return 0;
-    if (subChoice < 1 || subChoice > (ENABLE_WHEEL_DIFF_SPEED_EST ? 3 : 2)) {
-        cout << "Invalid choice.\n";
-        return 1;
+    int quitOption   = (int)(savedCars.size() + 6);
+    int tvOption     = (int)(savedCars.size() + 5);
+    int preprocessOption = (int)(savedCars.size() + 4);
+
+    if (choice == quitOption) {
+        cout << "Exiting...\n";
+        return 0;
     }
 
-    vector<string> inputFiles = listInputFiles();
-    if (inputFiles.empty()) {
-        cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
-        cout << "Press Enter to continue...";
+    if (choice == tvOption) {
+        // TELEMETRY VIEWER
+        telemetryViewerMenu();
+        return 0;
+    }
+
+    if (choice == preprocessOption) {
+        // PREPROCESS INPUT FILE sub-menu
+        cout << "\n-====================================================================¬\n";
+        cout << "|  Preprocess Input File                                             |\n";
+        cout << "|====================================================================|\n";
+        cout << "|  1 - Manual time shift (channel synchronization)                  |\n";
+        cout << "|  2 - Compute reference speed (KF+RTS smoother)                    |\n";
+        if (ENABLE_WHEEL_DIFF_SPEED_EST) {
+            cout << "|  3 - Compute reference speed (Method 3: wheel differentiation)    |\n";
+        }
+        cout << "|  0 - Cancel                                                        |\n";
+        cout << "L====================================================================-\n";
+        cout << "Choice: ";
+        int subChoice;
+        cin >> subChoice;
+        cin.ignore();
+
+        if (subChoice == 0) return 0;
+        if (subChoice < 1 || subChoice > (ENABLE_WHEEL_DIFF_SPEED_EST ? 3 : 2)) {
+            cout << "Invalid choice.\n";
+            return 1;
+        }
+
+        vector<string> inputFiles = listInputFiles();
+        if (inputFiles.empty()) {
+            cout << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
+            cout << "Press Enter to continue...";
+            cin.get();
+            return 0;
+        }
+
+        cout << "\nSelect input file:\n";
+        for (size_t i = 0; i < inputFiles.size(); i++) {
+            cout << (i + 1) << " - " << inputFiles[i] << "\n";
+        }
+        cout << "Choice: ";
+        int fileChoice;
+        cin >> fileChoice;
+        cin.ignore();
+
+        if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
+            cout << "Invalid choice.\n";
+            return 1;
+        }
+
+        string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+
+        if (subChoice == 1) {
+            fixInputFileTimeSynchronization(selectedFile);
+        } else if (subChoice == 2) {
+            computeReferenceSpeedAndSave(selectedFile);
+        } else if (subChoice == 3 && ENABLE_WHEEL_DIFF_SPEED_EST) {
+            computeWheelDiffSpeedAndSave(selectedFile);
+        }
+
+        cout << "\nPress Enter to continue...";
         cin.get();
         return 0;
     }
 
-    cout << "\nSelect input file:\n";
-    for (size_t i = 0; i < inputFiles.size(); i++) {
-        cout << (i + 1) << " - " << inputFiles[i] << "\n";
-    }
-    cout << "Choice: ";
-    int fileChoice;
-    cin >> fileChoice;
-    cin.ignore();
+    if (choice == savedCars.size() + 2) {
+        if (savedCars.empty()) {
+            cout << "No cars to delete.\n";
+            return 0;
+        }
 
-    if (fileChoice < 1 || fileChoice > (int)inputFiles.size()) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
+        cout << "Select car to delete:\n";
+        for (size_t i = 0; i < savedCars.size(); i++) {
+            cout << (i + 1) << " - " << savedCars[i] << "\n";
+        }
+        cout << "Choice: ";
+        int delChoice;
+        cin >> delChoice;
+        cin.ignore();
 
-    string selectedFile = string(INPUT_FILES_DIR) + "/" + inputFiles[fileChoice - 1];
+        if (delChoice < 1 || delChoice >(int)savedCars.size()) {
+            cout << "Invalid choice.\n";
+            return 1;
+        }
 
-    if (subChoice == 1) {
-        fixInputFileTimeSynchronization(selectedFile);
-    } else if (subChoice == 2) {
-        computeReferenceSpeedAndSave(selectedFile);
-    } else if (subChoice == 3 && ENABLE_WHEEL_DIFF_SPEED_EST) {
-        computeWheelDiffSpeedAndSave(selectedFile);
-    }
+        cout << "Delete car '" << savedCars[delChoice - 1] << "'? (y/n): ";
+        char confirm;
+        cin >> confirm;
 
-    cout << "\nPress Enter to continue...";
-    cin.get();
-    return 0;
-}
-
-if (choice == savedCars.size() + 2) {
-    if (savedCars.empty()) {
-        cout << "No cars to delete.\n";
+        if (confirm == 'y' || confirm == 'Y') {
+            if (deleteCarData(savedCars[delChoice - 1])) {
+                cout << "Car deleted successfully.\n";
+            }
+            else {
+                cout << "Failed to delete car.\n";
+            }
+        }
         return 0;
     }
 
-    cout << "Select car to delete:\n";
-    for (size_t i = 0; i < savedCars.size(); i++) {
-        cout << (i + 1) << " - " << savedCars[i] << "\n";
-    }
-    cout << "Choice: ";
-    int delChoice;
-    cin >> delChoice;
-    cin.ignore();
-
-    if (delChoice < 1 || delChoice >(int)savedCars.size()) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
-
-    cout << "Delete car '" << savedCars[delChoice - 1] << "'? (y/n): ";
-    char confirm;
-    cin >> confirm;
-
-    if (confirm == 'y' || confirm == 'Y') {
-        if (deleteCarData(savedCars[delChoice - 1])) {
-            cout << "Car deleted successfully.\n";
+    if (choice == savedCars.size() + 3) {
+        // COMPARE CARS
+        if (savedCars.size() < 2) {
+            cout << "Need at least 2 cars to compare.\n";
+            return 0;
         }
-        else {
-            cout << "Failed to delete car.\n";
-        }
-    }
-    return 0;
-}
 
-if (choice == savedCars.size() + 3) {
-    // COMPARE CARS
-    if (savedCars.size() < 2) {
-        cout << "Need at least 2 cars to compare.\n";
+        cout << "\nSelect first car:\n";
+        for (size_t i = 0; i < savedCars.size(); i++) {
+            cout << (i + 1) << " - " << savedCars[i] << "\n";
+        }
+        cout << "Choice: ";
+        int car1Choice;
+        cin >> car1Choice;
+        cin.ignore();
+
+        if (car1Choice < 1 || car1Choice > (int)savedCars.size()) {
+            cout << "Invalid choice.\n";
+            return 1;
+        }
+
+        cout << "\nSelect second car:\n";
+        for (size_t i = 0; i < savedCars.size(); i++) {
+            if ((int)i + 1 == car1Choice) continue;  // Skip already selected car
+            cout << (i + 1) << " - " << savedCars[i] << "\n";
+        }
+        cout << "Choice: ";
+        int car2Choice;
+        cin >> car2Choice;
+        cin.ignore();
+
+        if (car2Choice < 1 || car2Choice > (int)savedCars.size() || car2Choice == car1Choice) {
+            cout << "Invalid choice.\n";
+            return 1;
+        }
+
+        CarData car1, car2;
+        if (!loadCarData(savedCars[car1Choice - 1], car1)) {
+            cout << "Failed to load first car.\n";
+            return 1;
+        }
+        if (!loadCarData(savedCars[car2Choice - 1], car2)) {
+            cout << "Failed to load second car.\n";
+            return 1;
+        }
+
+        comparisonMenu(car1, car2);
         return 0;
     }
 
-    cout << "\nSelect first car:\n";
-    for (size_t i = 0; i < savedCars.size(); i++) {
-        cout << (i + 1) << " - " << savedCars[i] << "\n";
-    }
-    cout << "Choice: ";
-    int car1Choice;
-    cin >> car1Choice;
-    cin.ignore();
-
-    if (car1Choice < 1 || car1Choice > (int)savedCars.size()) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
-
-    cout << "\nSelect second car:\n";
-    for (size_t i = 0; i < savedCars.size(); i++) {
-        if ((int)i + 1 == car1Choice) continue;  // Skip already selected car
-        cout << (i + 1) << " - " << savedCars[i] << "\n";
-    }
-    cout << "Choice: ";
-    int car2Choice;
-    cin >> car2Choice;
-    cin.ignore();
-
-    if (car2Choice < 1 || car2Choice > (int)savedCars.size() || car2Choice == car1Choice) {
-        cout << "Invalid choice.\n";
-        return 1;
-    }
-
-    CarData car1, car2;
-    if (!loadCarData(savedCars[car1Choice - 1], car1)) {
-        cout << "Failed to load first car.\n";
-        return 1;
-    }
-    if (!loadCarData(savedCars[car2Choice - 1], car2)) {
-        cout << "Failed to load second car.\n";
-        return 1;
-    }
-
-    comparisonMenu(car1, car2);
-    return 0;
-}
-
-CarData currentCar;
+    CarData currentCar;
     bool isNewCar = (choice == savedCars.size() + 1);
 
     if (isNewCar) {
@@ -7122,6 +7027,7 @@ CarData currentCar;
         }
         
         // lastGearChangeTime: track when gear column last changed (for manual mode)
+        // NOT implemented in Refactor
         fd.lastGearChangeTime = vector<double>(uniformTime.size(), -999.0);
         if (hasGear && fd.gear.size() > 1) {
             int lastGear = fd.gear[0];
