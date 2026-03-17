@@ -548,8 +548,13 @@ file_manipulation::file_manipulation(string newfilename)
 {
     filename = newfilename;
 	data = readFile();
-    // TODO: rename file_manipulation to file
-    // TODO: constructor
-    
+}
+
+file_manipulation::~file_manipulation()
+{
+    SparseChannels.clear();
+    Filters.clear();
+
+    cout << "[Destructor] Cleaned up file: " << filename << "\n";
 }
 

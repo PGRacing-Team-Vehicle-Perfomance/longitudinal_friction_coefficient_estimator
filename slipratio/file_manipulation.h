@@ -5,7 +5,6 @@
 #include <vector>
 #include <algorithm>
 #include <iomanip>
-#include "file_analysis.h"
 #include "constants.cpp"
 
 // Sparse Channels Vector Indexing
@@ -61,6 +60,17 @@ typedef struct SparseChannel {
     double getEndTime() const { return times.empty() ? 0.0 : times.back(); }
 };
 
+typedef struct FileContent {
+    vector<double> time;
+    vector<double> a_x, tps;
+    vector<double> front_brake_pressure, rear_brake_pressure;
+    vector<double> front_right_speed, front_left_speed, rear_right_speed, rear_left_speed;
+    vector<double> speed_gps, speed_racebox, speed_ref;
+    vector<double> gear, gear_change_time;
+    vector<double> gyro_z, yaw_rate_front, yaw_rate_rear;
+    vector<double> rpm;
+};
+
 class file_manipulation
 {
 	string filename;
@@ -80,7 +90,18 @@ class file_manipulation
     SparseChannel correctGpsDelay(double* tMin, double* tMax, double sampleRate, int channel);
     FileContent readFile();
 public:
-	file_manipulation(string filename);
+    file_manipulation(string filename);
+    ~file_manipulation();
 
+    // Rule of Five - prevent unwanted copying (file objects should be unique)
+    file_manipulation(const file_manipulation&) = delete;              // Copy constructor
+    file_manipulation& operator=(const file_manipulation&) = delete;   // Copy assignment
+    file_manipulation(file_manipulation&&) = default;                  // Move constructor
+    file_manipulation& operator=(file_manipulation&&) = default;       // Move assignment
+    
+    // Getters:
+	FileContent getFileContent() const { return data; }
+	string getFilename() const { return filename; }
+	vector<bool> getFilters() const { return Filters; }
 };
 

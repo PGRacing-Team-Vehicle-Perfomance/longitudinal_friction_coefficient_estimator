@@ -26,6 +26,14 @@
 #define BRAKE_PRESSURE_ON_THRESHOLD  2.0       // Pressure to enter state (bar)
 
 
+// =============================
+// ===== ANALYSIS SETTINGS =====
+// =============================
+
+#define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
+
+
+
 // ============================
 // ===== PROGRAM SETTINGS =====
 // ============================

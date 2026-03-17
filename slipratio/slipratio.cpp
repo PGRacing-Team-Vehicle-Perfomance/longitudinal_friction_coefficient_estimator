@@ -9,7 +9,7 @@
 #include <iomanip>
 #include <ctime>
 #include <filesystem>
-#include <deque>  // DODANE
+#include <deque>
 
 #include "car.h"
 #include "math_helper.cpp"
@@ -70,7 +70,6 @@ namespace fs = std::filesystem;
 // BRAKE SLIP ANALYSIS CONFIGURATION
 // =========================
 // Main switch: enable/disable entire brake slip analysis module
-#define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
 
 // Wheel rotational inertia (kg*m2)
 #define WHEEL_INERTIA_FRONT          0.35      // Front wheel rotational inertia IR (typical for racing)
@@ -1034,7 +1033,7 @@ static inline double calcDownforceTotal(double v_kph) {
     return 0.5 * AERO_CLA * AIR_DENSITY * v_mps * v_mps;
 }
 
-// Drag force calculation (adds to road load resistance)
+// Drag force calculation
 static inline double calcDragForce(double v_kph) {
     if (!USE_KNOWN_DRAG) return 0.0;
     
