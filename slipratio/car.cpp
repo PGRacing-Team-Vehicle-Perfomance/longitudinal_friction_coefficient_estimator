@@ -123,3 +123,8 @@ inline double car::calcDownForce(double speed, axle axle)
 
     return calcDownForce(speed) * aero_dist;
 }
+
+inline double car::calcEffectiveRadius(double Fz_wheel) {
+    double r = R_EFF_A * (-1 * Fz_wheel) + R_EFF_B;
+    return max(R_NOMINAL_M, r);
+}

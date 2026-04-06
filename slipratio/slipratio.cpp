@@ -46,14 +46,7 @@ namespace fs = std::filesystem;
 #define USE_ROTATIONAL_INERTIA      1      // 1 = include rotational inertia, 0 = ignore (simplification)
 #define ROT_MASS_FRAC               0.03   // Typical value: 3% additional equivalent mass (only used if enabled)
 
-// Tire effective rolling radius model: R_eff(Fz) = R_EFF_A * Fz_wheel + R_EFF_B
-// Empirical fit: R_eff = 2e-5 * Fz + 0.211
-#define R_EFF_A            2.0e-5     // slope (m/N)
-#define R_EFF_B            0.211      // intercept (m)
 #define R_MIN_M            0.150      // clamp so you don't create unrealistic radii
-
-// NEW: Nominal tire radius for omega calculation (unloaded/free rolling radius)
-#define R_NOMINAL_M        0.2057      // Nominal tire radius in meters (used for v = omega * R)
 
 // Slip computation guards
 #define EPS_SPEED_KPH      10        // below this vehicle speed we avoid slip ratio explosion
@@ -7637,7 +7630,8 @@ int main() {
                         slipRel = (vR / vF) - 1.0;
                     }
 
-                } else {
+                } 
+                else {
                     // Fallback: use GPS speed when wheel speeds not available
                     // Note: Slip ratio calculation impossible without individual wheel speeds
                     v = fd.gps_speed_kph[i];

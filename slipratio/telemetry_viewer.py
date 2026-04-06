@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Load data
-file1 = r'input_files/ar-bl-19-1721_corrected.csv'
+file1 = r'input_files/as-14-1726.csv'
 df1 = pd.read_csv(file1)
 
 # Extract time column and convert from milliseconds if needed
@@ -21,29 +21,7 @@ fig, axes = plt.subplots(5, 1, figsize=(20, 20), sharex=True)
 # Plot: Wheel Speeds
 ax = axes[0]
 try:
-    col1 = df1.columns[3]
-    data1 = df1[col1].values
-    # Filter out NaN and infinite values
-    mask1 = np.isfinite(data1)
-    if mask1.sum() > 0:  # Only plot if we have valid data
-        ax.plot(time1[mask1], data1[mask1], label='value {key="front_left_speed", name="front_left_speed"}', alpha=0.8, linewidth=1.5)
-    else:
-        print('Warning: No valid data for value {key="front_left_speed", name="front_left_speed"} from file 1')
-except Exception as e:
-    print('Warning: Could not plot value {key="front_left_speed", name="front_left_speed"} from file 1:', str(e))
-try:
-    col1 = df1.columns[4]
-    data1 = df1[col1].values
-    # Filter out NaN and infinite values
-    mask1 = np.isfinite(data1)
-    if mask1.sum() > 0:  # Only plot if we have valid data
-        ax.plot(time1[mask1], data1[mask1], label='value {key="front_right_speed", name="front_right_speed"}', alpha=0.8, linewidth=1.5)
-    else:
-        print('Warning: No valid data for value {key="front_right_speed", name="front_right_speed"} from file 1')
-except Exception as e:
-    print('Warning: Could not plot value {key="front_right_speed", name="front_right_speed"} from file 1:', str(e))
-try:
-    col1 = df1.columns[9]
+    col1 = df1.columns[7]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -54,7 +32,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="rear_left_speed", name="rear_left_speed"} from file 1:', str(e))
 try:
-    col1 = df1.columns[10]
+    col1 = df1.columns[8]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -65,18 +43,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="rear_right_speed", name="rear_right_speed"} from file 1:', str(e))
 try:
-    col1 = df1.columns[12]
-    data1 = df1[col1].values
-    # Filter out NaN and infinite values
-    mask1 = np.isfinite(data1)
-    if mask1.sum() > 0:  # Only plot if we have valid data
-        ax.plot(time1[mask1], data1[mask1], label='value {key="speed_gps", name="speed_gps"}', alpha=0.8, linewidth=1.5)
-    else:
-        print('Warning: No valid data for value {key="speed_gps", name="speed_gps"} from file 1')
-except Exception as e:
-    print('Warning: Could not plot value {key="speed_gps", name="speed_gps"} from file 1:', str(e))
-try:
-    col1 = df1.columns[13]
+    col1 = df1.columns[10]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -102,11 +69,11 @@ try:
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
     if mask1.sum() > 0:  # Only plot if we have valid data
-        ax.plot(time1[mask1], data1[mask1], label='value {key="accelerometer_racebox_x", name="accelerometer_racebox_x"}', alpha=0.8, linewidth=1.5)
+        ax.plot(time1[mask1], data1[mask1], label='value {key="accelerometer_x_racebox", name="accelerometer_x_racebox"}', alpha=0.8, linewidth=1.5)
     else:
-        print('Warning: No valid data for value {key="accelerometer_racebox_x", name="accelerometer_racebox_x"} from file 1')
+        print('Warning: No valid data for value {key="accelerometer_x_racebox", name="accelerometer_x_racebox"} from file 1')
 except Exception as e:
-    print('Warning: Could not plot value {key="accelerometer_racebox_x", name="accelerometer_racebox_x"} from file 1:', str(e))
+    print('Warning: Could not plot value {key="accelerometer_x_racebox", name="accelerometer_x_racebox"} from file 1:', str(e))
 ax.set_ylabel('Acceleration', fontweight='bold')
 ax.set_title('Acceleration', fontsize=10)
 ax.grid(True, alpha=0.3)
@@ -129,7 +96,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="front_brake_pressure", name="front_brake_pressure"} from file 1:', str(e))
 try:
-    col1 = df1.columns[8]
+    col1 = df1.columns[6]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -150,18 +117,18 @@ ax.autoscale_view()
 # Plot: Yaw Rate / Gyroscope
 ax = axes[3]
 try:
-    col1 = df1.columns[7]
+    col1 = df1.columns[5]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
     if mask1.sum() > 0:  # Only plot if we have valid data
-        ax.plot(time1[mask1], data1[mask1], label='value {key="gyroscope_racebox_z", name="gyroscope_racebox_z"}', alpha=0.8, linewidth=1.5)
+        ax.plot(time1[mask1], data1[mask1], label='value {key="gyroscope_z_racebox", name="gyroscope_z_racebox"}', alpha=0.8, linewidth=1.5)
     else:
-        print('Warning: No valid data for value {key="gyroscope_racebox_z", name="gyroscope_racebox_z"} from file 1')
+        print('Warning: No valid data for value {key="gyroscope_z_racebox", name="gyroscope_z_racebox"} from file 1')
 except Exception as e:
-    print('Warning: Could not plot value {key="gyroscope_racebox_z", name="gyroscope_racebox_z"} from file 1:', str(e))
+    print('Warning: Could not plot value {key="gyroscope_z_racebox", name="gyroscope_z_racebox"} from file 1:', str(e))
 try:
-    col1 = df1.columns[15]
+    col1 = df1.columns[12]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -172,7 +139,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="yaw_rate_front", name="yaw_rate_front"} from file 1:', str(e))
 try:
-    col1 = df1.columns[16]
+    col1 = df1.columns[13]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -193,7 +160,7 @@ ax.autoscale_view()
 # Plot: Gear
 ax = axes[4]
 try:
-    col1 = df1.columns[5]
+    col1 = df1.columns[3]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -204,7 +171,7 @@ try:
 except Exception as e:
     print('Warning: Could not plot value {key="gear", name="gear"} from file 1:', str(e))
 try:
-    col1 = df1.columns[6]
+    col1 = df1.columns[4]
     data1 = df1[col1].values
     # Filter out NaN and infinite values
     mask1 = np.isfinite(data1)
@@ -226,7 +193,7 @@ ax.autoscale_view()
 axes[-1].set_xlabel('Time [s]', fontweight='bold')
 
 # Main title
-fig.suptitle('Telemetry Viewer - ar-bl-19-1721_corrected.csv', fontsize=14, fontweight='bold', y=0.995)
+fig.suptitle('Telemetry Viewer - as-14-1726.csv', fontsize=14, fontweight='bold', y=0.995)
 
 plt.tight_layout(rect=[0, 0, 1, 0.99])
 plt.savefig('telemetry_plot.png', dpi=150, bbox_inches='tight')

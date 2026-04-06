@@ -341,7 +341,7 @@ FileContent file_manipulation::readFile()
     vector<string> header = parseCSVLine(stripBOM(line));
 
     int cTime = findColByKey(header, { "Time" });
-    int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax" });
+    int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax", "imu_rear_acceleration_x" });
     int cFL = findColByKey(header, { "front_left_speed" });
     int cFR = findColByKey(header, { "front_right_speed" });
     int cRL = findColByKey(header, { "rear_left_speed" });
