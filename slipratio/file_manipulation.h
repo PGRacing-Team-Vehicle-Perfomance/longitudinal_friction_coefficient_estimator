@@ -77,6 +77,7 @@ class file_manipulation
 	FileContent data;
 	vector<SparseChannel> SparseChannels;  // Indexed by SPARSE_*
 	vector<bool> Filters;  // Indexed by FILTER_*
+	double sampleRateHz;
 
 	// file-specific operations
 	string stripBOM(const string& s);
@@ -103,5 +104,6 @@ public:
 	FileContent getFileContent() const { return data; }
 	string getFilename() const { return filename; }
 	vector<bool> getFilters() const { return Filters; }
+	double getSampleRateHz() const { return sampleRateHz; }
 };
 

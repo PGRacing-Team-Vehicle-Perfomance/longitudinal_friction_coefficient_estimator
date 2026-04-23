@@ -1,3 +1,4 @@
+#pragma once
 #include "file_manipulation.h"
 
 inline string file_manipulation::stripBOM(const string& s) {
@@ -465,20 +466,20 @@ FileContent file_manipulation::readFile()
     }
     in.close();
 
-	double sampleRate = getSampleRate(SparseChannels);
+	sampleRateHz = getSampleRate(SparseChannels);
 
 	// ---- GPS delay auto-correction ----
     if (ENABLE_GPS_DELAY_AUTO_SYNC && Filters[FILTER_GPS_SPEED] && !SparseChannels[SPARSE_GPSSPEED].empty() && SparseChannels[SPARSE_GPSSPEED].times.size() >= GPS_DELAY_MIN_SAMPLES)
-		SparseChannels[SPARSE_GPSSPEED] = correctGpsDelay(&tMin, &tMax, sampleRate, SPARSE_GPSSPEED);
+		SparseChannels[SPARSE_GPSSPEED] = correctGpsDelay(&tMin, &tMax, sampleRateHz, SPARSE_GPSSPEED);
     if (ENABLE_GPS_DELAY_AUTO_SYNC && Filters[FILTER_RACEBOX_SPEED] && !SparseChannels[SPARSE_RACEBOXSPEED].empty() && SparseChannels[SPARSE_RACEBOXSPEED].times.size() >= GPS_DELAY_MIN_SAMPLES)
-        SparseChannels[SPARSE_RACEBOXSPEED] = correctGpsDelay(&tMin, &tMax, sampleRate, SPARSE_RACEBOXSPEED);
+        SparseChannels[SPARSE_RACEBOXSPEED] = correctGpsDelay(&tMin, &tMax, sampleRateHz, SPARSE_RACEBOXSPEED);
        
     // =========================
     // Interpolate sparse channels to uniform time grid
     // =========================
     
     // Generate uniform time grid
-    vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRate);
+    vector<double> uniformTime = generateUniformTimeGrid(tMin, tMax, sampleRateHz);
 
     if (uniformTime.empty()) {
         cerr << "Failed to generate time grid for " << filename << "\n";
@@ -540,7 +541,6 @@ FileContent file_manipulation::readFile()
         }
         fc.gear = interpolateSparseChannel(SparseChannels[SPARSE_GEAR], uniformTime, 0.0);
     }
-
     return fc;
 }
 

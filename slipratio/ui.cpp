@@ -1,3 +1,4 @@
+#pragma once
 #include "ui.h"
 #include "car.h"
 #include "constants.cpp"

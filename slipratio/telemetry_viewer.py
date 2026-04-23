@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Load data
-file1 = r'input_files/as-14-1726.csv'
+file1 = r'input_files/as-14-1731_corrected.csv'
 df1 = pd.read_csv(file1)
 
 # Extract time column and convert from milliseconds if needed
@@ -193,7 +193,7 @@ ax.autoscale_view()
 axes[-1].set_xlabel('Time [s]', fontweight='bold')
 
 # Main title
-fig.suptitle('Telemetry Viewer - as-14-1726.csv', fontsize=14, fontweight='bold', y=0.995)
+fig.suptitle('Telemetry Viewer - ar-bl-19-1721_corrected.csv', fontsize=14, fontweight='bold', y=0.995)
 
 plt.tight_layout(rect=[0, 0, 1, 0.99])
 plt.savefig('telemetry_plot.png', dpi=150, bbox_inches='tight')

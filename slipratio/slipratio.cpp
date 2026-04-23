@@ -12,7 +12,7 @@
 #include <deque>
 
 #include "car.h"
-#include "math_helper.cpp"
+#include "math_helper.h"
 #include "constants.cpp"
 
 using namespace std;
@@ -64,16 +64,8 @@ namespace fs = std::filesystem;
 // =========================
 // Main switch: enable/disable entire brake slip analysis module
 
-// Wheel rotational inertia (kg*m2)
-#define WHEEL_INERTIA_FRONT          0.35      // Front wheel rotational inertia IR (typical for racing)
-#define WHEEL_INERTIA_REAR           0.35      // Rear wheel rotational inertia IR
 
-// Brake system constants (for torque calculation)
-#define BRAKE_MU_PAD                 0.6      // Brake pad friction coefficient
-#define BRAKE_PISTON_AREA_FRONT      0.0019625    // Front brake piston area (m2)
-#define BRAKE_PISTON_AREA_REAR       0.00098125    // Rear brake piston area (m2)
-#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.075      // Front brake disc effective radius (m)
-#define BRAKE_EFFECTIVE_RADIUS_REAR  0.072     // Rear brake disc effective radius (m)
+
 
 // RLS algorithm initialization
 #define RLS_INITIAL_MU               0.8       // Initial friction coefficient estimate

@@ -1,3 +1,4 @@
+#pragma once
 // ----- FILE ORGANIZATION -----
 #define CAR_DATA_DIR       "car_data"
 #define INPUT_FILES_DIR    "input_files"
@@ -22,6 +23,16 @@
 #define R_EFF_A            2.0e-5     // slope (m/N)
 #define R_EFF_B            0.211      // intercept (m)
 
+// Brake system constants (for torque calculation)
+#define BRAKE_MU_PAD                 0.6      // Brake pad friction coefficient
+#define BRAKE_PISTON_AREA_FRONT      0.0019625    // Front brake piston area (m2)
+#define BRAKE_PISTON_AREA_REAR       0.00098125    // Rear brake piston area (m2)
+#define BRAKE_EFFECTIVE_RADIUS_FRONT 0.075      // Front brake disc effective radius (m)
+#define BRAKE_EFFECTIVE_RADIUS_REAR  0.072     // Rear brake disc effective radius (m)
+// Wheel rotational inertia (kg*m2)
+#define WHEEL_INERTIA_FRONT          0.35      // Front wheel rotational inertia IR (typical for racing)
+#define WHEEL_INERTIA_REAR           0.35      // Rear wheel rotational inertia IR
+
 // ----- ENVIROMENT PARAMETERS -----
 #define AIR_DENSITY        1.225      // kg/m3 (sea level, 15°C)
 #define G_MPS2 9.80665
@@ -29,7 +40,9 @@
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
 
+#define SEC_TO_MS 1000
 
+#define HZ_TO_MS(hz) (1 / 1000.0 * (hz))
 
 // =============================
 // ===== ANALYSIS SETTINGS =====
@@ -46,6 +59,8 @@
 // ----- STATE FILTERING -----
 #define BRAKE_PRESSURE_ON_THRESHOLD  2.0       // Pressure to enter state (bar)
 #define SPEED_BRAKE_MIN			5				// KPH Minimum speed to consider for brake slip ratio analysis (avoid noise at low speeds)
+#define BRAKE_RLS_INITIAL_MU		0.8				// Initial slip ratio for brake release (RLS) events
+#define BRAKE_RLS_INITIAL_P0         5           // Initial covariance for RLS (P0 = 1.0 for conservative startup, P0 = 5.0 as a good default, P0 = 10.0 for faster startup)
 
 #define TPS_WOT_MIN				100				// % Throttle position above this is considered wide open throttle (WOT) for slip ratio analysis
 #define SPEED_WOT_MIN			10				// KPH Minimum speed to consider for WOT slip ratio analysis (avoid noise at low speeds)

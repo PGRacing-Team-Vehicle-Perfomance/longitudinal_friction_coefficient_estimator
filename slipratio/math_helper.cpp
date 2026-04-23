@@ -1,8 +1,5 @@
-#include <algorithm>
-
-// =========================
-// Simple 3x3 solver (Gaussian elimination)
-// =========================
+#pragma once
+#include "math_helper.h"
 
 static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     double M[3][4];
@@ -37,10 +34,6 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     return true;
 }
 
-// =========================
-// Simple 2x2 solver (for rolling resistance only fit)
-// =========================
-
 static bool solve2x2(double A[2][2], double b[2], double x[2]) {
     double det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
     if (fabs(det) < 1e-12) return false;
@@ -48,4 +41,47 @@ static bool solve2x2(double A[2][2], double b[2], double x[2]) {
     x[0] = (b[0] * A[1][1] - b[1] * A[0][1]) / det;
     x[1] = (A[0][0] * b[1] - A[1][0] * b[0]) / det;
     return true;
+}
+
+double brake_torque(axle axle)
+{
+	double b_piston_area = (axle == FRONT) ? BRAKE_PISTON_AREA_FRONT : BRAKE_PISTON_AREA_REAR;
+	double b_effective_radius = (axle == FRONT) ? BRAKE_EFFECTIVE_RADIUS_FRONT : BRAKE_EFFECTIVE_RADIUS_REAR;
+	double wheel_inertia = (axle == FRONT) ? WHEEL_INERTIA_FRONT : WHEEL_INERTIA_REAR;
+    return ((BRAKE_MU_PAD * b_piston_area * b_effective_radius)/wheel_inertia);
+}
+
+double X(double mass, double radius, axle axle)
+{
+    double wheel_inertia = (axle == FRONT) ? WHEEL_INERTIA_FRONT : WHEEL_INERTIA_REAR;
+    return (mass * G_MPS2 * radius) / wheel_inertia;
+}
+
+double yn(double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz)
+{
+    return ((omegan - omegan_1) / HZ_TO_MS(sampleRateHz)) + brake_torque(axle) * b_pressure;
+}
+
+double kn(double X_value, double Pn_1)
+{
+    return (X_value * Pn_1) / (1 + pow(X_value, 2) * Pn_1);
+}
+
+double mu_hatn(double mass, double mu_hat_n_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double sampleRateHz)
+{
+    double X_value = X(mass, radius, axle);
+    double k_value = kn(X_value, Pn_1);
+    double y_value = yn(omegan, omegan_1, b_pressure, axle, sampleRateHz);
+    return mu_hat_n_1 + k_value * (y_value - X_value * mu_hat_n_1);
+}
+
+double Pn(double mu_hat_value, double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz, double mass, double radius)
+{
+    double X_value = X(mass, radius, axle);
+    double y_value = yn(omegan, omegan_1, b_pressure, axle, sampleRateHz);
+    return pow(10, 8) * pow(y_value - X_value * mu_hat_value, 2);
+}
+
+axle getAxle(tyre tyre) const {
+    return (tyre == FRONT_LEFT || tyre == FRONT_RIGHT) ? FRONT : REAR;
 }
