@@ -1,6 +1,14 @@
 #pragma once
 #include <algorithm>
+#include <cmath>
+#include <fstream>
 #include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace std;
 
 // Sparse Channels Vector Indexing
 #define SPARSE_AX 0

@@ -1,6 +1,7 @@
 #include "math_helper.h"
+#include "constants.cpp"
 
-static bool solve3x3(double A[3][3], double b[3], double x[3]) {
+bool solve3x3(double A[3][3], double b[3], double x[3]) {
     double M[3][4];
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) M[r][c] = A[r][c];
@@ -33,7 +34,7 @@ static bool solve3x3(double A[3][3], double b[3], double x[3]) {
     return true;
 }
 
-static bool solve2x2(double A[2][2], double b[2], double x[2]) {
+bool solve2x2(double A[2][2], double b[2], double x[2]) {
     double det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
     if (fabs(det) < 1e-12) return false;
 
@@ -81,6 +82,6 @@ double Pn(double mu_hat_value, double omegan, double omegan_1, double b_pressure
     return pow(10, 8) * pow(y_value - X_value * mu_hat_value, 2);
 }
 
-axle getAxle(tyre tyre) const {
+axle getAxle(tyre tyre) {
     return (tyre == FRONT_LEFT || tyre == FRONT_RIGHT) ? FRONT : REAR;
 }

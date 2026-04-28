@@ -1,4 +1,5 @@
 #include "file_manipulation.h"
+#include "constants.cpp"
 
 inline string file_manipulation::stripBOM(const string& s) {
     if (s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
@@ -325,17 +326,18 @@ SparseChannel file_manipulation::correctGpsDelay(double* tMin, double* tMax, dou
 
 FileContent file_manipulation::readFile()
 {
+    FileContent emptyContent;
     // ---- Read header ----
     ifstream in(INPUT_FILES_DIR + filename);
     if (!in.is_open()) {
         cerr << "Error: Cannot open file: " << filename << "\n";
-        return;
+        return emptyContent;
     }
 
     string line;
     if (!getline(in, line)) {
         cerr << "Error: Empty file\n";
-        return;
+        return emptyContent;
     }
 
     vector<string> header = parseCSVLine(stripBOM(line));
@@ -362,11 +364,11 @@ FileContent file_manipulation::readFile()
     // Input file integrity validation:
     if (cTime < 0) {
         cerr << "Error: Missing Time column\n";
-        return;
+        return emptyContent;
     }
     if (cAx < 0) {
         cerr << "Error: Missing accelerometer column (required for KF)\n";
-        return;
+        return emptyContent;
     }
 
     Filters[FILTER_FRONT_SPEEDS] = (cFL >= 0 && cFR >= 0);
@@ -387,13 +389,13 @@ FileContent file_manipulation::readFile()
     if ((!Filters[FILTER_FRONT_SPEEDS] || !(Filters[FILTER_GPS_SPEED] || Filters[FILTER_RACEBOX_SPEED] || Filters[FILTER_REF_SPEED])) || !Filters[FILTER_TPS])
     {
         cerr << "Error: No reference speed for WOT event (either front wheels or Racebox/GPS) or TPS column not found\n";
-        return;
+        return emptyContent;
     }
 	// braking data:
     if (!(Filters[FILTER_FRONT_SPEEDS] && Filters[FILTER_FRONT_BRAKE]) && !(Filters[FILTER_REAR_SPEEDS] && Filters[FILTER_REAR_BRAKE]) && !(Filters[FILTER_GPS_SPEED] || Filters[FILTER_RACEBOX_SPEED] || Filters[FILTER_REF_SPEED]))
     {
 		cerr << "Error: No neccessary brake/wheel speed pairs or no reference speed for brake event\n";
-        return;
+        return emptyContent;
     }
 
 	// ---- Read data rows ----
@@ -482,7 +484,7 @@ FileContent file_manipulation::readFile()
 
     if (uniformTime.empty()) {
         cerr << "Failed to generate time grid for " << filename << "\n";
-        return ;
+        return emptyContent; // TODO: emptyContent handling
     }
 
     FileContent fc;

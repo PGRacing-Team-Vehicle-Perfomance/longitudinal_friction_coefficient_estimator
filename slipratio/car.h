@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include "constants.cpp"
+#include "types.h"
 #include "math_helper.h"
 #include "BrakeSamples.h"
 #include "WOTSamples.h"
@@ -17,25 +18,6 @@
 #define COASTDOWN_SAMPLES 2
 
 using namespace std;
-
-typedef enum axle {
-	FRONT, REAR
-};
-
-typedef enum tyre {
-	FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT
-};
-
-typedef struct brake_rls
-{
-	double mu_hat, P;
-
-	void addSample(double mass, double mu_hatn_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double sampleRateHz)
-	{
-		mu_hat = mu_hatn(mass, mu_hatn_1, radius, axle, Pn_1, omegan, omegan_1, b_pressure, sampleRateHz);
-		P = Pn(mu_hat, omegan, omegan_1, b_pressure, axle, sampleRateHz, mass, radius);
-	}
-};
 
 class car // TODO: save which files were analysed for that car and make it unable to analyse the same file in the same car twice
 {
@@ -84,11 +66,11 @@ public:
 	double getCgDistToRearM() const { return (wheelbase * cg_dist_front); }
 	static double calcLoadedRadius(double Fz_wheel);
 
-	inline double calcDragForce(double speed);
-	inline double calcTotalDrag(double speed);
+  double calcDragForce(double speed);
+	double calcTotalDrag(double speed);
 
-	inline double calcDownForce(double speed);
-	inline double calcDownForce(double speed, axle axle);
+	double calcDownForce(double speed);
+	double calcDownForce(double speed, axle axle);
 	
 };
 

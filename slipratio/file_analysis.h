@@ -1,13 +1,18 @@
 #pragma once
 #include <cmath>
-#include "math_helper.h"
+#include <cstddef>
+#include <string>
+#include <vector>
+#include "constants.cpp"
+#include "brake_rls.h"
+#include "car.h"
 #include "file_manipulation.h"
+
+using namespace std;
 
 
 
 #define NO_GEAR_CHANGE 255 // "[gear change time] 255 oznacza że bieg nie został wbity - W sensie została wciśnięta manetka ale bieg się nie wbił" ~Malwina
-
-using namespace std;
 
 typedef struct state_sample
 {

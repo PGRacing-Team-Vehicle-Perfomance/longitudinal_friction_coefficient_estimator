@@ -81,7 +81,7 @@ bool car::fitTotalDragAB(const std::vector<double>& speeds, const std::vector<do
     return true;
 }
 
-inline double car::calcDragForce(double speed)
+double car::calcDragForce(double speed)
 {
     if (cda == NOT_DEFINED) return 0;
     double v_mps = speed * KPH_TO_MPS;
@@ -89,7 +89,7 @@ inline double car::calcDragForce(double speed)
 	return 0.5 * cda * AIR_DENSITY * v_mps * v_mps;
 }
 
-inline double car::calcTotalDrag(double speed) // TODO: check whether a, b, and (optionally) c should be still recomputed even when they exist - they aren't now
+double car::calcTotalDrag(double speed) // TODO: check whether a, b, and (optionally) c should be still recomputed even when they exist - they aren't now
 {
     if (drag_a == NOT_DEFINED)
     {
@@ -106,7 +106,7 @@ inline double car::calcTotalDrag(double speed) // TODO: check whether a, b, and 
 		return drag_a + drag_b * speed + calcDragForce(speed);
 }
 
-inline double car::calcDownForce(double speed)
+double car::calcDownForce(double speed)
 {
     if (cla == NOT_DEFINED) return 0.0;
 	double v_mps = speed * KPH_TO_MPS;
@@ -114,7 +114,7 @@ inline double car::calcDownForce(double speed)
 	return 0.5 * cla * AIR_DENSITY * v_mps * v_mps;
 }
 
-inline double car::calcDownForce(double speed, axle axle)
+double car::calcDownForce(double speed, axle axle)
 {
 	if (cla == NOT_DEFINED) return 0.0;
 
@@ -130,7 +130,7 @@ void car::exportSamples()
     }
 }
 
-inline double car::calcLoadedRadius(double Fz_wheel) {
+double car::calcLoadedRadius(double Fz_wheel) {
     double r = R_EFF_A * (-1 * Fz_wheel) + R_EFF_B;
     return max(R_NOMINAL_M, r);
 }

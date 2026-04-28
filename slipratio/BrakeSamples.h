@@ -1,8 +1,13 @@
 #pragma once
 #include "Samples.h"
-#include "car.h"
-#include <vector>
+#include "constants.cpp"
+#include "types.h"
+#include "brake_rls.h"
 #include <fstream>
+#include <string>
+#include <vector>
+
+using namespace std;
 
 class BrakeSamples :
     public Samples

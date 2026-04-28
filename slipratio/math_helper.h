@@ -1,15 +1,16 @@
 #pragma once
 #include <algorithm>
+#include "types.h"
 
 // =========================
 // Simple 3x3 solver (Gaussian elimination)
 // =========================
-static bool solve3x3(double A[3][3], double b[3], double x[3]);
+bool solve3x3(double A[3][3], double b[3], double x[3]);
 
 // =========================
 // Simple 2x2 solver (for rolling resistance only fit)
 // =========================
-static bool solve2x2(double A[2][2], double b[2], double x[2]);
+bool solve2x2(double A[2][2], double b[2], double x[2]);
 
 // Brake slip ratio calculation helpers - formulas from Kiencke 1993 "REALTIME ESTIMATION OF ADHESION CHARACTERISTIC BETWEEN TYRES AND ROAD"
 double brake_torque(axle axle);

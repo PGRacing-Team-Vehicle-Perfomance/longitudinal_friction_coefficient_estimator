@@ -36,11 +36,12 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
     {
         if ((!(*filters)[FILTER_FRONT_SPEEDS] && (i == FRONT_LEFT || i == FRONT_RIGHT)) || (!(*filters)[FILTER_REAR_SPEEDS] && (i == REAR_LEFT || i == REAR_RIGHT))) continue;
         tyre current_tyre = static_cast<tyre>(i);
-        if (isBrakingTyre(current_tyre, &(*samples)[i]))
+        size_t tyreIndex = static_cast<size_t>(current_tyre);
+        if (isBrakingTyre(current_tyre, &(*samples)[n]))
         {
             axle axle = getAxle(current_tyre);
             double radius = (axle == FRONT) ? radius_front : radius_rear;
-            double wheel_speed, last_omega;
+            double wheel_speed = 0.0, last_omega = 0.0;
             switch (current_tyre) {
             case FRONT_LEFT:
                 wheel_speed = (*samples)[n].vFL;
@@ -64,16 +65,16 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
             double b_pressure = (axle == FRONT) ? (*samples)[n].brake_front : (*samples)[n].brake_rear;
             brake_rls last_rls = (*Car).getLastEstimations();
 
-            if (!(*brakeEventState)[current_tyre].isBraking)
+            if (!(*brakeEventState)[tyreIndex].isBraking)
             {
-                (*brakeEventState)[current_tyre].brakeEvent++;
-                (*brakeEventState)[current_tyre].isBraking = true;
+                (*brakeEventState)[tyreIndex].brakeEvent++;
+                (*brakeEventState)[tyreIndex].isBraking = true;
             }
 
-            (*Car).addBrakeSample((*brakeEventState)[current_tyre].brakeEvent, (*samples)[n].time, (*samples)[n].SL, (*samples)[n].SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, last_rls.mu_hat, last_rls.P, last_omega, sourceFile.getSampleRateHz());
+            (*Car).addBrakeSample((*brakeEventState)[tyreIndex].brakeEvent, (*samples)[n].time, (*samples)[n].SL, (*samples)[n].SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, last_rls.mu_hat, last_rls.P, last_omega, sourceFile.getSampleRateHz());
         }
-        else if ((*brakeEventState)[current_tyre].isBraking)
-            (*brakeEventState)[current_tyre].isBraking = false;
+        else if ((*brakeEventState)[tyreIndex].isBraking)
+            (*brakeEventState)[tyreIndex].isBraking = false;
     }
 }
 

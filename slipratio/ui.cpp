@@ -115,7 +115,7 @@ string ui::getInputFile()
     if (fileList.empty()) {
         cerr << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
         cerr << "Please add CSV files to the '" << INPUT_FILES_DIR << "' directory.\n";
-        return ;
+        return string(); // TODO: empty value handling
     }
 
     cout << "\nAvailable input files:\n";
@@ -139,7 +139,7 @@ string ui::getInputFile()
     else {
         if (fileChoice < 1 || fileChoice >(int)fileList.size()) {
             cout << "Invalid choice.\n";
-            return ;
+            return string();
         }
         cout << "Opening: " << fileList[fileChoice - 1] << "\n\n";
 		return fileList[fileChoice - 1];
