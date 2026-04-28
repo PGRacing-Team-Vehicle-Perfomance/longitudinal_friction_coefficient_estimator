@@ -1,10 +1,4 @@
-#pragma once
 #include "ui.h"
-#include "car.h"
-#include "constants.cpp"
-#include <filesystem>
-#include <string>
-#include <iostream>
 
 #define MENU_CAR_COUNT savedCars.size()
 #define MENU_ADD savedCars.size() + 1
@@ -13,6 +7,12 @@
 #define MENU_PREPROCESS savedCars.size() + 4
 #define MENU_TELEMETRY savedCars.size() + 5
 #define MENU_QUIT savedCars.size() + 6
+
+#define CAR_MENU_VIEW_DETAILS 1
+#define CAR_MENU_FILE_ANALYSIS 2
+#define CAR_MENU_EXPORT_SAMPLES 3
+#define CAR_MENU_PLOTS 4
+#define CAR_MENU_QUIT 5
 
 #define ALL_FILES "*** ALL FILES ***"
 
@@ -146,6 +146,65 @@ string ui::getInputFile()
     }
 }
 
+void ui::carMenuAnalysis(car* Car)
+{
+    string inputFile = getInputFile();
+    if (inputFile.empty()) return;
+    else if (inputFile == ALL_FILES)
+    {
+        for (const auto& file : fileList)
+        {
+            cout << "Processing: " << file << "\n";
+
+            file_analysis analysis(Car, file);
+            analysis.stateGateway();
+        }
+        Car->exportSamples();
+    }
+    else
+    {
+        cout << "Processing: " << inputFile << "\n";
+        file_analysis analysis(Car, inputFile);
+        analysis.stateGateway();
+        Car->exportSamples();
+    }
+}
+
+void ui::carMenu(car* Car)
+{
+	// TODO: implement car menu - view details, perform analysis, export data, view plots etc.
+	cout << "Car Menu for " << (*Car).getName() << "\n";
+	cout << CAR_MENU_VIEW_DETAILS << " - View car details\n";
+	cout << CAR_MENU_FILE_ANALYSIS << " - Perform file analysis\n";
+	cout << CAR_MENU_EXPORT_SAMPLES << " - Export samples to CSV\n";
+	cout << CAR_MENU_PLOTS << " - View plots\n";
+	cout << CAR_MENU_QUIT << " - Return to main menu\n";
+
+    
+	cout << "Select option: ";
+    int choice;
+    cin >> choice;
+	cin.ignore();
+
+    switch (choice) {
+    case CAR_MENU_VIEW_DETAILS:
+        // TODO: display car details
+        break;
+    case CAR_MENU_FILE_ANALYSIS:
+        carMenuAnalysis(Car);
+        carMenu(Car); // return to Car Menu after performed action
+        break;
+    case CAR_MENU_EXPORT_SAMPLES:
+        // TODO: export samples to CSV
+        break;
+    case CAR_MENU_PLOTS:
+        // TODO: display plots
+        break;
+    case CAR_MENU_QUIT:
+        return;
+    }
+}
+
 void ui::mainMenu()
 {
     cout << "=== Slip Ratio Analysis Tool ===\n\n";
@@ -196,7 +255,6 @@ void ui::mainMenu()
     }
     else if (choice == MENU_ADD)
     {
-        // TODO: add new car
         cout << "Enter new car name: ";
 		string newCarName;
         getline(cin, newCarName);
@@ -208,22 +266,7 @@ void ui::mainMenu()
         else
         {
 			car newCar(newCarName, VEHICLE_MASS_KG, WHEELBASE_M, CG_HEIGHT_M, CG_DIST_FRONT, USE_KNOWN_DOWNFORCE ? AERO_CLA : NOT_DEFINED, USE_KNOWN_DOWNFORCE ? AERO_DIST_FRONT : NOT_DEFINED , USE_KNOWN_DRAG ? AERO_CDA : NOT_DEFINED);
-            // TODO: next step after car creation
-			string inputFile = getInputFile();
-            if (inputFile.empty()) return;
-            else if (inputFile == ALL_FILES)
-            {
-                for (const auto& file : fileList) 
-                {
-                    cout << "Processing: " << file << "\n";
-                    // TODO: call file analysis
-                }
-            }
-            else
-            {
-                cout << "Processing: " << inputFile << "\n";
-				// TODO: call file analysis
-            }
+            carMenu(&newCar);
         }
 		return;
     }

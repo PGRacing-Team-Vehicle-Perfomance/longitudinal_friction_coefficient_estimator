@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 // ----- FILE ORGANIZATION -----
 #define CAR_DATA_DIR       "car_data"
 #define INPUT_FILES_DIR    "input_files"
@@ -36,6 +37,7 @@
 // ----- ENVIROMENT PARAMETERS -----
 #define AIR_DENSITY        1.225      // kg/m3 (sea level, 15°C)
 #define G_MPS2 9.80665
+#define M_PI 3.14159265358979323846
 
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
@@ -44,11 +46,17 @@
 
 #define HZ_TO_MS(hz) (1 / 1000.0 * (hz))
 
+#define RAD_TO_DEG 180 / M_PI
+
 // =============================
 // ===== ANALYSIS SETTINGS =====
 // =============================
 
+#define EXPORT_ALL_FILE_SAMPLES           1      // 1 = export samples after each file analysis, 0 = only export when the option is selected in the menu
+
 #define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
+
+#define ADD_COASTDOWN_SAMPLES			1			// 1 = add coastdown samples to the dataset (if coastdown data is available), 0 = do not add coastdown samples
 
 #define USE_RACEBOX_GPS_SPEED 		0         //(if front wheels not available) 1 = use Racebox speed as primary reference, 0 = use GPS speed (if available, fallback is still racebox if exists)
 
@@ -65,7 +73,12 @@
 #define TPS_WOT_MIN				100				// % Throttle position above this is considered wide open throttle (WOT) for slip ratio analysis
 #define SPEED_WOT_MIN			10				// KPH Minimum speed to consider for WOT slip ratio analysis (avoid noise at low speeds)
 #define ACCEL_WOT_MIN			0.5				// m/s2 Minimum acceleration to consider for WOT slip ratio analysis (avoid coasting or deceleration)
+#define YAW_RATE_MAX		    10  			// deg/s max absolute yaw rate to accept a sample
 
+#define TPS_COAST_MAX      0.0        // coastdown detection threshold
+#define SPEED_COAST_MIN    5.0       // km/h only trust coastdown above this speed  
+#define DECEL_COAST_MIN    -0.05      // m/s^2 must be decelerating at least a little
+#define DECEL_COAST_MAX    -5.0       // m/s^2 ignore huge braking events, keep it "coast-ish"
 
 // ============================
 // ===== PROGRAM SETTINGS =====

@@ -1,4 +1,3 @@
-#pragma once
 #include "file_manipulation.h"
 
 inline string file_manipulation::stripBOM(const string& s) {

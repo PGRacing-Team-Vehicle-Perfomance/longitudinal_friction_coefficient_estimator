@@ -1,8 +1,9 @@
 #pragma once
-#include "car.h"
-#include "file_manipulation.h"
+#include <cmath>
 #include "math_helper.h"
-#include <string>
+#include "file_manipulation.h"
+
+
 
 #define NO_GEAR_CHANGE 255 // "[gear change time] 255 oznacza że bieg nie został wbity - W sensie została wciśnięta manetka ale bieg się nie wbił" ~Malwina
 
@@ -11,15 +12,18 @@ using namespace std;
 typedef struct state_sample
 {
     int time;
+    double tps = 0;
 	double ax, v = 0, vF = 0, vR = 0, vFL = 0, vFR = 0, vRL = 0, vRR = 0;
 	double omega_rr = 0, omega_rl = 0, omega_fr = 0, omega_fl = 0;
 	double SL = NAN, SR = NAN;
 	double brake_front = 0.0, brake_rear = 0.0;
+	double gyro_z = 0.0, yaw_rate_front = 0.0, yaw_rate_rear = 0.0;
 
 	bool addSample(FileContent data, size_t i, vector<bool> filters)
 	{
 		time = (int)data.time[i];
         ax = data.a_x[i];
+		tps = filters[FILTER_TPS] ? data.tps[i] : 0.0;
 
         if (filters[FILTER_REAR_SPEEDS]) {
             vRR = data.rear_right_speed[i];
@@ -75,6 +79,11 @@ typedef struct state_sample
                     return 1;
             }
         }
+        if (filters[FILTER_YAW]) {
+            gyro_z = data.gyro_z[i];
+            yaw_rate_front = data.yaw_rate_front[i];
+            yaw_rate_rear = data.yaw_rate_rear[i];
+		}
 		return 0;
 	}
 };
@@ -87,19 +96,20 @@ typedef struct brakeState
 
 class file_analysis
 {
-	car Car;
+	car* Car;
 	file_manipulation sourceFile;
 
     int detectGC(FileContent* data, size_t i);
     bool checkFutureGC(FileContent* data, size_t i);
 
     bool isBrakingTyre(tyre tyre, state_sample* sample);
-    
+    void brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, size_t n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front);
+
 public:
 	// TODO: file analysis constructor and then methods to perform slip ratio analysis, coastdown etc.
-	file_analysis(car inCar, string inFile) : Car(inCar), sourceFile(inFile) {};
+	file_analysis(car* inCar, string inFile) : Car(inCar), sourceFile(inFile) {};
     
-    void stateGateway();
+	void stateGateway();
 	
 	// TODO: methods for state machine (coast/wot/brake/none) saving proper samples and retrospective method to apply coasdown to saved samples
 };

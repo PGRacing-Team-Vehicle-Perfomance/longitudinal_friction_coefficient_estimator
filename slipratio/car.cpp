@@ -1,10 +1,8 @@
-#pragma once
 #include "car.h"
 
 void car::addCoastdownSample(double speed, double force)
 {
-    coastdown_samples[0].push_back(speed);
-    coastdown_samples[1].push_back(force);
+	coast_samples->addSample(speed, force);
 }
 
 bool car::fitTotalDragABC(const std::vector<double>& speeds, const std::vector<double>& forces, double& a, double& b, double& c)
@@ -91,14 +89,14 @@ inline double car::calcDragForce(double speed)
 	return 0.5 * cda * AIR_DENSITY * v_mps * v_mps;
 }
 
-inline double car::calcTotalDrag(double speed)
+inline double car::calcTotalDrag(double speed) // TODO: check whether a, b, and (optionally) c should be still recomputed even when they exist - they aren't now
 {
     if (drag_a == NOT_DEFINED)
     {
         if (cda == NOT_DEFINED)
-            fitTotalDragABC(coastdown_samples[0], coastdown_samples[1], drag_a, drag_b, drag_c);
+            fitTotalDragABC(coast_samples->getSpeeds(), coast_samples->getFx(), drag_a, drag_b, drag_c);
         else
-            fitTotalDragAB(coastdown_samples[0], coastdown_samples[1], drag_a, drag_b);
+            fitTotalDragAB(coast_samples->getSpeeds(), coast_samples->getFx(), drag_a, drag_b);
     }
     if (cda == NOT_DEFINED)
     {
@@ -123,6 +121,13 @@ inline double car::calcDownForce(double speed, axle axle)
 	double aero_dist = axle == FRONT ? (1.0 - cg_dist_front / wheelbase) : (cg_dist_front / wheelbase);
 
     return calcDownForce(speed) * aero_dist;
+}
+
+void car::exportSamples()
+{
+    for (auto sample : samples) {
+        sample->exportSamplesToCSV(getName() + "-" + sample->getType() + ".csv");
+    }
 }
 
 inline double car::calcLoadedRadius(double Fz_wheel) {

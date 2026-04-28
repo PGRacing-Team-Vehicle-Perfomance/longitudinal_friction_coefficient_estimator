@@ -1,8 +1,5 @@
 #pragma once
 #include <algorithm>
-#include "constants.cpp"
-#include "car.h"
-#include "car.h"
 
 // =========================
 // Simple 3x3 solver (Gaussian elimination)
@@ -22,4 +19,4 @@ double kn(double X_value, double Pn_1);
 double mu_hatn(double mass, double mu_hat_n_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double sampleRateHz);
 double Pn(double mu_hat_value, double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz, double mass, double radius);
 
-axle getAxle(tyre tyre) const;
+axle getAxle(tyre tyre);
