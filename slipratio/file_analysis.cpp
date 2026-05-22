@@ -1,0 +1,204 @@
+#include "file_analysis.h"
+
+int file_analysis::detectGC(FileContent* data, size_t i)
+{
+    if (GEAR_CHANGE_FILTER_MODE == 2) {
+        if (data->gear_change_time[i] != 0 && data->gear_change_time[i] != NO_GEAR_CHANGE)
+            return data->gear_change_time[i] + GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
+        else if (i > 0 && data->gear[i] != data->gear[i - 1])
+            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
+    }
+    else if (GEAR_CHANGE_FILTER_MODE == 1)
+        if (data->gear_change_time[i] != 0 || (i > 0 && data->gear[i] != data->gear[i - 1]))
+            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
+    return 0;
+}
+
+bool file_analysis::checkFutureGC(FileContent* data, size_t i)
+{
+    // TODO: iterate through [GEAR_CHANGE_PRE_SHIFT_FILTER_SEC * 1000] time after i and check for gear change; if found -> true
+    int t_start = data->time[i], t_end = t_start + (GEAR_CHANGE_PRE_SHIFT_FILTER_SEC * SEC_TO_MS);
+	if (t_end > data->time.back()) t_end = data->time.back();
+    for (size_t j = i; data->time[j] <= t_end; j++)
+        if (detectGC(data, j)) return true;
+    return false;
+}
+
+bool file_analysis::isBrakingTyre(tyre tyre, state_sample* sample)
+{
+    axle axle = getAxle(tyre);
+    bool pressure_on = (axle == FRONT) ? (sample->brake_front >= BRAKE_PRESSURE_ON_THRESHOLD) : (sample->brake_rear >= BRAKE_PRESSURE_ON_THRESHOLD);
+    return pressure_on && sample->v >= SPEED_BRAKE_MIN;
+}
+
+void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, int n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front)
+{
+    for (int i = FRONT_LEFT; i <= REAR_RIGHT; i++)
+    {
+        if ((!(*filters)[FILTER_FRONT_SPEEDS] && (i == FRONT_LEFT || i == FRONT_RIGHT)) || (!(*filters)[FILTER_REAR_SPEEDS] && (i == REAR_LEFT || i == REAR_RIGHT))) continue;
+        tyre current_tyre = static_cast<tyre>(i);
+        size_t tyreIndex = static_cast<size_t>(current_tyre);
+        if (isBrakingTyre(current_tyre, &(*samples)[n]))
+        {
+            axle axle = getAxle(current_tyre);
+            double radius = (axle == FRONT) ? radius_front : radius_rear;
+            double wheel_speed = 0.0, last_omega = 0.0;
+            switch (current_tyre) {
+            case FRONT_LEFT:
+                wheel_speed = (*samples)[n].vFL;
+                if (n > 0) last_omega = (*samples)[n - 1].omega_fl;
+                break;
+            case FRONT_RIGHT:
+                wheel_speed = (*samples)[n].vFR;
+                if (n > 0) last_omega = (*samples)[n - 1].omega_fr;
+                break;
+            case REAR_LEFT:
+                wheel_speed = (*samples)[n].vRL;
+                if (n > 0) last_omega = (*samples)[n - 1].omega_rl;
+                break;
+            case REAR_RIGHT:
+                wheel_speed = (*samples)[n].vRR;
+                if (n > 0) last_omega = (*samples)[n - 1].omega_rr;
+                break;
+            }
+            double wheel_omega = (wheel_speed * KPH_TO_MPS) / R_NOMINAL_M;
+            double fz_wheel = (axle == FRONT) ? Fz_front * 0.5 : Fz_rear * 0.5;
+            double b_pressure = (axle == FRONT) ? (*samples)[n].brake_front : (*samples)[n].brake_rear;
+            brake_rls last_rls = (*Car).getLastEstimations();
+
+            if (!(*brakeEventState)[tyreIndex].isBraking)
+            {
+                (*brakeEventState)[tyreIndex].brakeEvent++;
+                (*brakeEventState)[tyreIndex].isBraking = true;
+            }
+
+            (*Car).addBrakeSample((*brakeEventState)[tyreIndex].brakeEvent, (*samples)[n].time, (*samples)[n].SL, (*samples)[n].SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, last_rls.mu_hat, last_rls.P, last_omega, sourceFile.getSampleRateHz());
+        }
+        else if ((*brakeEventState)[tyreIndex].isBraking)
+            (*brakeEventState)[tyreIndex].isBraking = false;
+    }
+}
+
+void file_analysis::exportLog()
+{
+	ofstream logFile(logFilePath());
+	if (!logFile.is_open()) {
+		cerr << "Error opening log file for writing: " << logFilePath() << endl;
+		return;
+	}
+	logFile << "File Analysis Log for " << sourceFile.getFilename() << ", Car: " << (*Car).getName() << "\n";
+	logFile << ERROR_NEGATIVE_FZ << " - Negative Vertical Load (Fz <= 0)\n";
+	logFile << ERROR_GEAR_CHANGE << " - Gear Change Detected\n";
+	logFile << ERROR_EXCESSIVE_YAW << " - Excessive Yaw Rate\n";
+	logFile << ERROR_NO_REAR_WHEEL_SPEED << " - No Rear Wheel Speed\n";
+	logFile << ERROR_NO_VEHICLE_SPEED << " - No Vehicle Speed\n";
+    logFile << "-----\n";
+	logFile << "Error Type,Count,Example Timestamps (ms)\n";
+	for (int i = 0; i < ERROR_TYPES_COUNT; i++) {
+		logFile << i << "," << logLines[i][0] << ",";
+		for (size_t j = 1; j < logLines[i].size(); j++) {
+			logFile << logLines[i][j] << ",";
+		}
+		logFile << "\n";
+	}
+	logFile.close();
+}
+
+void file_analysis::stateGateway()
+{
+	FileContent data = sourceFile.getFileContent();
+	vector<bool> filters = sourceFile.getFilters();
+    vector<state_sample> samples;
+    int gearChange = 0;
+	vector<brakeState> brakeEventState(4);
+    int sample_idx = -1;
+
+    for (size_t i = 0; i < data.time.size(); i++)
+    {
+        // ----- state read: -----
+
+        state_sample sample;
+        if (!sample.addSample(data, i, filters, logLines)) continue;
+        samples.push_back(sample);
+        sample_idx++;
+
+        // ----- state compute: -----
+        double F_down_front = 0.0, F_down_rear = 0.0, F_drag = 0.0;
+        if ((*Car).hasDownforce()) {
+            F_down_front = (*Car).calcDownForce(samples[sample_idx].v, FRONT);
+            F_down_rear = (*Car).calcDownForce(samples[sample_idx].v, REAR);
+        }
+        double fz_total = (*Car).getMass() * G_MPS2; // TODO: car fx
+        double fzF = (*Car).getMass() * G_MPS2 * ((*Car).getCgDistToRearM() / (*Car).getWheelbase()) - (*Car).getMass() * samples[sample_idx].ax * ((*Car).getCgHeight() / (*Car).getWheelbase()) + F_down_front;
+        double fzR = (*Car).getMass() * G_MPS2 * ((*Car).getCgDistToFrontM() / (*Car).getWheelbase()) + (*Car).getMass() * samples[sample_idx].ax * ((*Car).getCgHeight() / (*Car).getWheelbase()) + F_down_rear;
+
+        if (fzF <= 0.0) {
+            fzF = 0;
+            logLines[ERROR_NEGATIVE_FZ][0]++;
+            logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+        }
+        if (fzR <= 0.0) {
+            fzR = 0;
+            logLines[ERROR_NEGATIVE_FZ][0]++;
+            logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+        }
+
+        double rf = (*Car).calcLoadedRadius(fzF * 0.5);
+        double rr = (*Car).calcLoadedRadius(fzR * 0.5);
+
+        double omega_front = (samples[sample_idx].omega_fl + samples[sample_idx].omega_fr) * 0.5;
+        double omega_rear = (samples[sample_idx].omega_rl + samples[sample_idx].omega_rr) * 0.5;
+
+        samples[sample_idx].SL = (samples[sample_idx].vR / samples[sample_idx].v) - 1; // TODO: check effective radius definition
+        samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v : omega_front * rf)) - 1;
+
+        // ----- state read: -----
+        bool isWOT = (filters[FILTER_TPS] && samples[sample_idx].tps >= TPS_WOT_MIN) && (samples[sample_idx].v >= SPEED_WOT_MIN) && (samples[sample_idx].ax >= ACCEL_WOT_MIN);
+        bool isCoast = !isWOT && (samples[sample_idx].v >= SPEED_COAST_MIN && samples[sample_idx].tps <= TPS_COAST_MAX && samples[sample_idx].ax >= DECEL_COAST_MIN && samples[sample_idx].ax <= DECEL_COAST_MAX) && (filters[FILTER_FRONT_BRAKE] && samples[sample_idx].brake_front == 0) && (filters[FILTER_REAR_BRAKE] && samples[sample_idx].brake_rear == 0);
+
+        // filtering out gear-change events:
+        if (filters[FILTER_GEAR]) {
+            gearChange = detectGC(&data, i);
+            if (gearChange || checkFutureGC(&data, i))
+            {
+                int t_delta = 0;
+                if (i > 0) t_delta = data.time[i] - data.time[i - 1];
+                if (gearChange > t_delta) gearChange -= t_delta;
+                else gearChange = 0;
+
+                logLines[ERROR_GEAR_CHANGE][0]++;
+                logLines[ERROR_GEAR_CHANGE].push_back(sample.time);
+
+                continue;
+            }
+        }
+
+        // Check yaw rate from all sensors (convert rad/s to deg/s for consistency)
+        // Reject if ANY sensor shows excessive yaw rate
+
+        if (filters[FILTER_YAW] && (fabs(samples[sample_idx].gyro_z) > YAW_RATE_MAX
+            || fabs(samples[sample_idx].yaw_rate_front * RAD_TO_DEG) > YAW_RATE_MAX
+            || fabs(samples[sample_idx].yaw_rate_rear * RAD_TO_DEG) > YAW_RATE_MAX))
+        {
+			logLines[ERROR_EXCESSIVE_YAW][0]++;
+			logLines[ERROR_EXCESSIVE_YAW].push_back(sample.time);
+            continue;
+        }
+			
+            
+        // samples:
+        if (isWOT) {
+			double fx_tyre = (*Car).getMass() * samples[sample_idx].ax * G_MPS2/* + (*Car).calcTotalDrag(samples[sample_idx].v)*/; // CONSULT: should drag be added to the longitudinal force? yes
+            (*Car).addWOTSample(samples[sample_idx].SL, samples[sample_idx].SR, rr, samples[sample_idx].v, samples[sample_idx].ax, fx_tyre, fzR);
+        } 
+        if (ENABLE_BRAKE_SLIP_ANALYSIS)
+        {
+			brakeSlipAnalysis(&samples, &filters, sample_idx, &brakeEventState, rr, rf, fzR, fzF);
+        }
+        if (isCoast && ADD_COASTDOWN_SAMPLES)
+        {
+            (*Car).addCoastdownSample(samples[sample_idx].v, (*Car).getMass() * samples[sample_idx].ax);
+        }
+    }
+	exportLog();
+}

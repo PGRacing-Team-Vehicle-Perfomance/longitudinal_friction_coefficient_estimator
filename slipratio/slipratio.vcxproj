@@ -124,7 +124,32 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="BrakeSamples.cpp" />
+    <ClCompile Include="car.cpp" />
+    <ClCompile Include="CoastSamples.cpp" />
+    <ClCompile Include="constants.cpp" />
+    <ClCompile Include="csv_helpers.cpp" />
+    <ClCompile Include="file_analysis.cpp" />
+    <ClCompile Include="file_manipulation.cpp" />
+    <ClCompile Include="math_helper.cpp" />
+    <ClCompile Include="Samples.cpp" />
     <ClCompile Include="slipratio.cpp" />
+    <ClCompile Include="ui.cpp" />
+    <ClCompile Include="WOTSamples.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BrakeSamples.h" />
+    <ClInclude Include="brake_rls.h" />
+    <ClInclude Include="car.h" />
+    <ClInclude Include="CoastSamples.h" />
+    <ClInclude Include="csv_helpers.h" />
+    <ClInclude Include="file_analysis.h" />
+    <ClInclude Include="file_manipulation.h" />
+    <ClInclude Include="math_helper.h" />
+    <ClInclude Include="Samples.h" />
+    <ClInclude Include="types.h" />
+    <ClInclude Include="ui.h" />
+    <ClInclude Include="WOTSamples.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

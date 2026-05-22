@@ -361,3 +361,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+slipratio/slipratio_test
+
+# Project data directories
+**/car_data/
+**/input_files/
