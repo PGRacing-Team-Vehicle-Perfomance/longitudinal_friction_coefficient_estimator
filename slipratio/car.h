@@ -6,6 +6,7 @@
 #include "constants.cpp"
 #include "types.h"
 #include "math_helper.h"
+#include "csv_helpers.h"
 #include "BrakeSamples.h"
 #include "WOTSamples.h"
 #include "CoastSamples.h"
@@ -45,6 +46,72 @@ public:
 		samples.push_back(new WOTSamples());
 		samples.push_back(new CoastSamples());
 	};
+	car(string name) : name(name) {
+		brake_samples = make_unique<BrakeSamples>();
+		wot_samples = make_unique<WOTSamples>();
+		coast_samples = make_unique<CoastSamples>();
+
+		samples.push_back(new BrakeSamples());
+		samples.push_back(new WOTSamples());
+		samples.push_back(new CoastSamples());
+
+		ifstream file(getCarFilePath());
+		string line;
+
+		if (getline(file, line) && trim(line) == CAR_DATA_PARAMETERS)
+		{
+			// general parameters:
+			if (!getline(file, line)) return;
+			vector<string> parts = splitCSV(line);
+
+			if (parts.size() >= 7)
+			{
+				mass = stod(parts[0]);
+				wheelbase = stod(parts[1]);
+				cg_height = stod(parts[2]);
+				cg_dist_front = stod(parts[3]);
+				cla = stod(parts[4]);
+				aero_dist_front = stod(parts[5]);
+				cda = stod(parts[6]);
+			}
+
+			//drag parameters:
+			if (!getline(file, line)) return;
+			parts = splitCSV(line);
+			if (parts.size() >= 3)
+			{
+				drag_a = stod(parts[0]);
+				drag_b = stod(parts[1]);
+				drag_c = stod(parts[2]);
+			}
+
+			// samples:
+			if (!getline(file, line)) return ;
+			if (trim(line) != CAR_DATA_WOT_SAMPLES) return ;
+			if (!getline(file, line)) return; // header line
+
+			while (getline(file, line) && trim(line) != CAR_DATA_BRAKE_SAMPLES)
+			{
+				wot_samples->addSample(line);
+			}
+
+			if (trim(line) != CAR_DATA_BRAKE_SAMPLES) return ;
+			if (!getline(file, line)) return; // header line
+
+			while (getline(file, line) && trim(line) != CAR_DATA_COAST_SAMPLES)
+			{
+				brake_samples->addSample(line);
+			}
+
+			if (trim(line) != CAR_DATA_COAST_SAMPLES) return ;
+			if (!getline(file, line)) return; // header line
+
+			while (getline(file, line) && !line.empty())
+			{
+				coast_samples->addSample(line);
+			}
+		}
+	}
 	
 	void addCoastdownSample(double speed, double force);
 	bool fitTotalDragABC(const vector<double>& speeds, const vector<double>& forces, double& a, double& b, double& c);
@@ -59,6 +126,7 @@ public:
 	void exportSamples();
 
 	string getName() const { return name; }
+	void printDetails() const;
 	string getCarFilePath() {
 		return string(CAR_DATA_DIR) + "/" + name + ".car";
 	}

@@ -20,7 +20,7 @@ class BrakeSamples :
 	vector<double> fx, fz;
 	vector<double> b_pressure;
 	vector<tyre> wheel;
-	vector<brake_rls> rls_state; // state for brake release slip ratio events (RLS)
+	vector<brake_rls> rls_state; // state for brake slip ratio events (RLS)
 
 public:
 	void exportSamplesToCSV(ofstream& out) const override {
@@ -37,6 +37,7 @@ public:
 	}
 	int getSampleCount() const override { return SL.size(); }
 	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz);
+	void addSample(string line) override;
 	string getType() const override { return "BrakeSamples"; }
 
 	brake_rls getLastRLS() const { return rls_state.empty() ? brake_rls{ BRAKE_RLS_INITIAL_MU, BRAKE_RLS_INITIAL_P0 } : rls_state.back(); }

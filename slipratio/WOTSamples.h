@@ -14,7 +14,6 @@ class WOTSamples :
 
 public:
 	void exportSamplesToCSV(ofstream& out) const override {
-		
 		out << "SL,SR,LoadedRadius,Vx,Ax,Fx,Fz\n";
 		for (size_t i = 0; i < SL.size(); i++)
 			out << SL[i] << "," << SR[i] << "," << radius[i] << ","
@@ -24,5 +23,6 @@ public:
 	}
 	int getSampleCount() const override { return SL.size(); }
 	void addSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz);
+	void addSample(string line);
 	string getType() const override { return "WOTSamples"; }
 };

@@ -187,7 +187,8 @@ void ui::carMenu(car* Car)
 
     switch (choice) {
     case CAR_MENU_VIEW_DETAILS:
-        // TODO: display car details
+		(*Car).printDetails();
+        carMenu(Car);
         break;
     case CAR_MENU_FILE_ANALYSIS:
         carMenuAnalysis(Car);
@@ -199,6 +200,7 @@ void ui::carMenu(car* Car)
         break;
     case CAR_MENU_PLOTS:
         // TODO: display plots
+        carMenu(Car);
         break;
     case CAR_MENU_QUIT:
 		(*Car).exportCarData(); // save car data on exit
@@ -273,7 +275,9 @@ void ui::mainMenu()
     }
     else if (choice >= 1 && choice <= MENU_CAR_COUNT)
     {
-		// TODO: view car details or perform additional analysis
+		car selectedCar(savedCars[choice - 1]);
+		carMenu(&selectedCar);
+		mainMenu();
 		return;
     }
     else

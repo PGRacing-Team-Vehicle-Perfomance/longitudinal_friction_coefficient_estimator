@@ -10,4 +10,9 @@ typedef struct brake_rls
         mu_hat = mu_hatn(mass, mu_hatn_1, radius, axle, Pn_1, omegan, omegan_1, b_pressure, sampleRateHz);
         P = Pn(mu_hat, omegan, omegan_1, b_pressure, axle, sampleRateHz, mass, radius);
     }
+	void addSample(double mu_hat, double P)
+	{
+		this->mu_hat = mu_hat;
+		this->P = P;
+	}
 };

@@ -151,6 +151,33 @@ void car::exportSamples()
 	out.close();
 }
 
+void car::printDetails() const
+{
+	cout << "----- Details for car: " << name << " -----\n";
+	cout << "Mass: " << mass << " kg\n";
+	cout << "Wheelbase: " << wheelbase << " m\n";
+	cout << "CG Height: " << cg_height << " m\n";
+	cout << "CG Dist Front: " << cg_dist_front * 100 << "%\n";
+	if (cla != NOT_DEFINED) {
+		cout << "Cla: " << cla << "\n";
+		cout << "Aero Dist Front: " << aero_dist_front * 100 << "%\n";
+	}
+	if (cda != NOT_DEFINED) {
+		cout << "CdA: " << cda << " m^2\n";
+	}
+	if (drag_a != NOT_DEFINED && drag_b != NOT_DEFINED) {
+		cout << "Drag model: F_drag = " << drag_a << " + " << drag_b << " * v";
+		if (drag_c != NOT_DEFINED) {
+			cout << " + " << drag_c << " * v^2";
+		}
+		cout << "\n";
+	}
+	cout << "Brake Samples: " << brake_samples->getSampleCount() << "\n";
+	cout << "WOT Samples: " << wot_samples->getSampleCount() << "\n";
+	cout << "Coast Samples: " << coast_samples->getSampleCount() << "\n";
+	cout << "-----------------------------\n";
+}
+
 bool car::exportCarData()
 {
 	ofstream out(getCarFilePath());
