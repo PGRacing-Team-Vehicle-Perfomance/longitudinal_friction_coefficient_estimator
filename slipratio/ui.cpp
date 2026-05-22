@@ -17,7 +17,7 @@
 #define ALL_FILES "*** ALL FILES ***"
 
 using namespace std;
-namespace fs = std::filesystem;
+namespace fs = filesystem;
 
 vector<string> ui::getSavedCars()
 {
@@ -112,6 +112,7 @@ void ui::deleteCar()
 
 string ui::getInputFile()
 {
+	fileList = getFileList();
     if (fileList.empty()) {
         cerr << "No input files found in '" << INPUT_FILES_DIR << "/' folder.\n";
         cerr << "Please add CSV files to the '" << INPUT_FILES_DIR << "' directory.\n";
@@ -159,14 +160,12 @@ void ui::carMenuAnalysis(car* Car)
             file_analysis analysis(Car, file);
             analysis.stateGateway();
         }
-        Car->exportSamples();
     }
     else
     {
         cout << "Processing: " << inputFile << "\n";
         file_analysis analysis(Car, inputFile);
         analysis.stateGateway();
-        Car->exportSamples();
     }
 }
 
@@ -195,12 +194,14 @@ void ui::carMenu(car* Car)
         carMenu(Car); // return to Car Menu after performed action
         break;
     case CAR_MENU_EXPORT_SAMPLES:
-        // TODO: export samples to CSV
+		(*Car).exportSamples();
+        carMenu(Car);
         break;
     case CAR_MENU_PLOTS:
         // TODO: display plots
         break;
     case CAR_MENU_QUIT:
+		(*Car).exportCarData(); // save car data on exit
         return;
     }
 }
@@ -261,13 +262,13 @@ void ui::mainMenu()
 
         if (find(savedCars.begin(), savedCars.end(), newCarName) != savedCars.end()) {
             cout << "Car with this name already exists!\n";
-            return ;
         }
         else
         {
 			car newCar(newCarName, VEHICLE_MASS_KG, WHEELBASE_M, CG_HEIGHT_M, CG_DIST_FRONT, USE_KNOWN_DOWNFORCE ? AERO_CLA : NOT_DEFINED, USE_KNOWN_DOWNFORCE ? AERO_DIST_FRONT : NOT_DEFINED , USE_KNOWN_DRAG ? AERO_CDA : NOT_DEFINED);
             carMenu(&newCar);
         }
+        mainMenu();
 		return;
     }
     else if (choice >= 1 && choice <= MENU_CAR_COUNT)

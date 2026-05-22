@@ -3,7 +3,7 @@
 #include "math_helper.h"
 #include "brake_rls.h"
 
-void BrakeSamples::addSample(int event_id, int time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz)
+void BrakeSamples::addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz)
 {
 	this->event_id.push_back(event_id);
 	this->time.push_back(time);

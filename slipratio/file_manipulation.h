@@ -28,6 +28,7 @@ using namespace std;
 #define SPARSE_RPM 14
 #define SPARSE_GEAR_CHANGE_TIME 15
 #define SPARSE_GEAR 16
+#define SPARSE_CHANNELS 17
 
 // Channel Availibility Filter Vector Indexing
 #define FILTER_FRONT_SPEEDS 0

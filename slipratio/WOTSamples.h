@@ -13,15 +13,14 @@ class WOTSamples :
 	vector<double> fx, fz;
 
 public:
-	void exportSamplesToCSV(const string& filename) const override {
-		ofstream out(filename);
+	void exportSamplesToCSV(ofstream& out) const override {
+		
 		out << "SL,SR,LoadedRadius,Vx,Ax,Fx,Fz\n";
 		for (size_t i = 0; i < SL.size(); i++)
 			out << SL[i] << "," << SR[i] << "," << radius[i] << ","
 			<< speed[i] << ","
 			<< ax[i] << ","
-			<< fx[i] << "," << fz[i] << ",";
-		out.close();
+			<< fx[i] << "," << fz[i] << "\n";
 	}
 	int getSampleCount() const override { return SL.size(); }
 	void addSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz);

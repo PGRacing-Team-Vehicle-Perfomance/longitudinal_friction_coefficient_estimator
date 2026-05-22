@@ -61,8 +61,8 @@
 #define USE_RACEBOX_GPS_SPEED 		0         //(if front wheels not available) 1 = use Racebox speed as primary reference, 0 = use GPS speed (if available, fallback is still racebox if exists)
 
 #define GEAR_CHANGE_FILTER_MODE		2			// 0 = no filtering, 1 = constant pre-shift and post-shift filter time, 2 = constant pre-shift filter time and automatic post-shift filter time based on gear_change_time + user-defined margin
-#define GEAR_CHANGE_PRE_SHIFT_FILTER_SEC 0.2	// Seconds before shift event to filter out (for all modes)
-#define GEAR_CHANGE_POST_SHIFT_FILTER_SEC 0.2	// Seconds after shift event to filter out (in mode 2 it is margin after auto-detected gear_change_time)
+#define GEAR_CHANGE_PRE_SHIFT_FILTER_SEC 0.0	// Seconds before shift event to filter out (for all modes)
+#define GEAR_CHANGE_POST_SHIFT_FILTER_SEC 0.0	// Seconds after shift event to filter out (in mode 2 it is margin after auto-detected gear_change_time)
 
 // ----- STATE FILTERING -----
 #define BRAKE_PRESSURE_ON_THRESHOLD  2.0       // Pressure to enter state (bar)
@@ -72,8 +72,8 @@
 
 #define TPS_WOT_MIN				100				// % Throttle position above this is considered wide open throttle (WOT) for slip ratio analysis
 #define SPEED_WOT_MIN			10				// KPH Minimum speed to consider for WOT slip ratio analysis (avoid noise at low speeds)
-#define ACCEL_WOT_MIN			0.5				// m/s2 Minimum acceleration to consider for WOT slip ratio analysis (avoid coasting or deceleration)
-#define YAW_RATE_MAX		    10  			// deg/s max absolute yaw rate to accept a sample
+#define ACCEL_WOT_MIN			0.1				// g Minimum acceleration to consider for WOT slip ratio analysis (avoid coasting or deceleration)
+#define YAW_RATE_MAX		    30  			// deg/s max absolute yaw rate to accept a sample
 
 #define TPS_COAST_MAX      0.0        // coastdown detection threshold
 #define SPEED_COAST_MIN    5.0       // km/h only trust coastdown above this speed  

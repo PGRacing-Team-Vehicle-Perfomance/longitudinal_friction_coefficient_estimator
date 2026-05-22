@@ -328,7 +328,7 @@ FileContent file_manipulation::readFile()
 {
     FileContent emptyContent;
     // ---- Read header ----
-    ifstream in(INPUT_FILES_DIR + filename);
+    ifstream in(INPUT_FILES_DIR + string("\\") + filename);
     if (!in.is_open()) {
         cerr << "Error: Cannot open file: " << filename << "\n";
         return emptyContent;
@@ -343,7 +343,7 @@ FileContent file_manipulation::readFile()
     vector<string> header = parseCSVLine(stripBOM(line));
 
     int cTime = findColByKey(header, { "Time" });
-    int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax", "imu_rear_acceleration_x" });
+    int cAx = findColByKey(header, { "accelerometer_racebox_x", "accel_x", "ax", "imu_rear_acceleration_x", "imu_rear_acceleration_x_trend" });
     int cFL = findColByKey(header, { "front_left_speed" });
     int cFR = findColByKey(header, { "front_right_speed" });
     int cRL = findColByKey(header, { "rear_left_speed" });
@@ -353,7 +353,7 @@ FileContent file_manipulation::readFile()
     int cBrakeFront = findColByKey(header, { "front_brake_pressure", "brake_front" });
     int cBrakeRear = findColByKey(header, { "rear_brake_pressure", "brake_rear" });
     int cRefSpeed = findColByKey(header, { "speed_ref_kph" });
-	int cGyroZ = findColByKey(header, { "gyro_z", "gyroscope_racebox_z" });
+	int cGyroZ = findColByKey(header, { "gyro_z", "gyroscope_racebox_z", "imu_rear_yaw_rate_z" });
 	int cYawRateFront = findColByKey(header, { "yaw_rate_front", "yawrate_front" });
 	int cYawRateRear = findColByKey(header, { "yaw_rate_rear", "yawrate_rear" });
 	int cRPM = findColByKey(header, { "rpm" });
@@ -415,53 +415,52 @@ FileContent file_manipulation::readFile()
         tMin = min(tMin, tsec);
         tMax = max(tMax, tsec);
 
-        if (cAx < (int)row.size()) {
-            double axVal = stod(row[cAx]) * G_MPS2;
+        if (cAx < (int)row.size() && row[cAx] != "") {
+            double axVal = stod(row[cAx]);
             SparseChannels[SPARSE_AX].addSample(tsec, axVal);
         }
         if (Filters[FILTER_FRONT_SPEEDS])
         {
-            if (cFL >= 0 && cFL < (int)row.size())
+            if (cFL >= 0 && cFL < (int)row.size() && row[cFL] != "")
                 SparseChannels[SPARSE_FL].addSample(tsec, stod(row[cFL]));
-            if (cFR >= 0 && cFR < (int)row.size())
+            if (cFR >= 0 && cFR < (int)row.size() && row[cFR] != "")
                 SparseChannels[SPARSE_FR].addSample(tsec, stod(row[cFR]));
-            
         }
         if (Filters[FILTER_REAR_SPEEDS])
         {
-            if (cRL >= 0 && cRL < (int)row.size())
+            if (cRL >= 0 && cRL < (int)row.size() && row[cRL] != "")
                 SparseChannels[SPARSE_RL].addSample(tsec, stod(row[cRL]));
-            if (cRR >= 0 && cRR < (int)row.size())
+            if (cRR >= 0 && cRR < (int)row.size() && row[cRR] != "")
                 SparseChannels[SPARSE_RR].addSample(tsec, stod(row[cRR]));
         }
-        if (Filters[FILTER_GPS_SPEED] && cGPSSpeed < (int)row.size())
+        if (Filters[FILTER_GPS_SPEED] && cGPSSpeed < (int)row.size() && row[cGPSSpeed] != "")
             SparseChannels[SPARSE_GPSSPEED].addSample(tsec, stod(row[cGPSSpeed]));
-        if (Filters[FILTER_RACEBOX_SPEED] && cRaceboxSpeed < (int)row.size())
+        if (Filters[FILTER_RACEBOX_SPEED] && cRaceboxSpeed < (int)row.size() && row[cRaceboxSpeed] != "")
             SparseChannels[SPARSE_RACEBOXSPEED].addSample(tsec, stod(row[cRaceboxSpeed]));
-        if (Filters[FILTER_REF_SPEED] && cRefSpeed < (int)row.size())
+        if (Filters[FILTER_REF_SPEED] && cRefSpeed < (int)row.size() && row[cRefSpeed] != "")
             SparseChannels[SPARSE_REFSPEED].addSample(tsec, stod(row[cRefSpeed]));
-        if (Filters[FILTER_FRONT_BRAKE] && cBrakeFront < (int)row.size())
+        if (Filters[FILTER_FRONT_BRAKE] && cBrakeFront < (int)row.size() && row[cBrakeFront] != "")
             SparseChannels[SPARSE_BRAKE_FRONT].addSample(tsec, stod(row[cBrakeFront]));
-        if (Filters[FILTER_REAR_BRAKE] && cBrakeRear < (int)row.size())
+        if (Filters[FILTER_REAR_BRAKE] && cBrakeRear < (int)row.size() && row[cBrakeRear] != "")
             SparseChannels[SPARSE_BRAKE_REAR].addSample(tsec, stod(row[cBrakeRear]));
         if (Filters[FILTER_GEAR])
         {
-            if (cGear < (int)row.size())
+            if (cGear < (int)row.size() && row[cGear] != "")
                 SparseChannels[SPARSE_GEAR].addSample(tsec, (int)round(stod(row[cGear])));
-            if (cGearChangeTime < (int)row.size())
+            if (cGearChangeTime < (int)row.size() && row[cGearChangeTime] != "")
                 SparseChannels[SPARSE_GEAR_CHANGE_TIME].addSample(tsec, stod(row[cGearChangeTime]));
         }
-        if (Filters[FILTER_RPM] && cRPM < (int)row.size())
+        if (Filters[FILTER_RPM] && cRPM < (int)row.size() && row[cRPM] != "")
             SparseChannels[SPARSE_RPM].addSample(tsec, stod(row[cRPM]));
-        if (Filters[FILTER_TPS] && cTPS < (int)row.size())
+        if (Filters[FILTER_TPS] && cTPS < (int)row.size() && row[cTPS] != "")
             SparseChannels[SPARSE_TPS].addSample(tsec, stod(row[cTPS]));
         if (Filters[FILTER_YAW])
         {
-            if (cGyroZ < (int)row.size())
+            if (cGyroZ < (int)row.size() && row[cGyroZ] != "")
                 SparseChannels[SPARSE_GYROZ].addSample(tsec, stod(row[cGyroZ]));
-            if (cYawRateFront < (int)row.size())
+            if (cYawRateFront < (int)row.size() && row[cYawRateFront] != "")
                 SparseChannels[SPARSE_YAWRATE_FRONT].addSample(tsec, stod(row[cYawRateFront]));  // In rad/s
-            if (cYawRateRear < (int)row.size())
+            if (cYawRateRear < (int)row.size() && row[cYawRateRear] != "")
                 SparseChannels[SPARSE_YAWRATE_REAR].addSample(tsec, stod(row[cYawRateRear]));  // In rad/s
         }
     }
@@ -548,6 +547,8 @@ FileContent file_manipulation::readFile()
 file_manipulation::file_manipulation(string newfilename)
 {
     filename = newfilename;
+    SparseChannels.assign(SPARSE_CHANNELS, SparseChannel{});
+    Filters.assign(CHANNEL_FILTERS, false);
 	data = readFile();
 }
 

@@ -16,9 +16,9 @@ using namespace std;
 
 typedef struct state_sample
 {
-    int time;
+    double time = 0;
     double tps = 0;
-	double ax, v = 0, vF = 0, vR = 0, vFL = 0, vFR = 0, vRL = 0, vRR = 0;
+	double ax = 0, v = 0, vF = 0, vR = 0, vFL = 0, vFR = 0, vRL = 0, vRR = 0;
 	double omega_rr = 0, omega_rl = 0, omega_fr = 0, omega_fl = 0;
 	double SL = NAN, SR = NAN;
 	double brake_front = 0.0, brake_rear = 0.0;
@@ -26,7 +26,7 @@ typedef struct state_sample
 
 	bool addSample(FileContent data, size_t i, vector<bool> filters)
 	{
-		time = (int)data.time[i];
+		time = data.time[i];
         ax = data.a_x[i];
 		tps = filters[FILTER_TPS] ? data.tps[i] : 0.0;
 
@@ -38,7 +38,7 @@ typedef struct state_sample
             omega_rl = (vRL * KPH_TO_MPS) / R_NOMINAL_M;   // rad/s
         }
         else // TODO: log an error - rear wheels must exist for the program to function
-            return 1; 
+            return 0; 
 
         if (filters[FILTER_FRONT_BRAKE]) {
             brake_front = data.front_brake_pressure[i];
@@ -68,7 +68,7 @@ typedef struct state_sample
                     v = data.speed_ref[i];
                 }
                 else // TODO: log an error - some reference speed must exist for the program to function
-                    return 1;
+                    return 0;
             }
             else {
                 if (filters[FILTER_GPS_SPEED]) {
@@ -81,7 +81,7 @@ typedef struct state_sample
                     v = data.speed_ref[i];
                 }
                 else // TODO: log an error - some reference speed must exist for the program to function
-                    return 1;
+                    return 0;
             }
         }
         if (filters[FILTER_YAW]) {
@@ -89,7 +89,7 @@ typedef struct state_sample
             yaw_rate_front = data.yaw_rate_front[i];
             yaw_rate_rear = data.yaw_rate_rear[i];
 		}
-		return 0;
+        return 1;
 	}
 };
 
@@ -108,7 +108,7 @@ class file_analysis
     bool checkFutureGC(FileContent* data, size_t i);
 
     bool isBrakingTyre(tyre tyre, state_sample* sample);
-    void brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, size_t n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front);
+    void brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, int n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front);
 
 public:
 	// TODO: file analysis constructor and then methods to perform slip ratio analysis, coastdown etc.

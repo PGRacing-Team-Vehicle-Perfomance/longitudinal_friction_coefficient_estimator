@@ -17,6 +17,11 @@
 #define WOT_SAMPLES 1
 #define COASTDOWN_SAMPLES 2
 
+#define CAR_DATA_PARAMETERS "[Parameters]"
+#define CAR_DATA_WOT_SAMPLES "[WOTSamples]"
+#define CAR_DATA_BRAKE_SAMPLES "[BrakeSamples]"
+#define CAR_DATA_COAST_SAMPLES "[CoastSamples]"
+
 using namespace std;
 
 class car // TODO: save which files were analysed for that car and make it unable to analyse the same file in the same car twice
@@ -45,21 +50,25 @@ public:
 	bool fitTotalDragABC(const vector<double>& speeds, const vector<double>& forces, double& a, double& b, double& c);
 	bool fitTotalDragAB(const vector<double>& speeds, const vector<double>& forces, double& a, double& b);
 
-	void addWOTSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz) {
-		wot_samples->addSample(SL, SR, radius, speed, ax, fx, fz);
-	}
-	void addBrakeSample(int event_id, int time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz) {
-		brake_samples->addSample(event_id, time, SL, SR, radius, Vspeed, Wspeed, omega, ax, fz, b_pressure, wheel, getMass(), mu_hatn_1, Pn_1, omegan_1, sampleRateHz); // TODO: pass neccessary parameters, read what possible from attributes
-	}
+	void addWOTSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz);
+
+	void addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz);
 	brake_rls getLastEstimations() const {
 		return brake_samples->getLastRLS();
 	}
 	void exportSamples();
 
 	string getName() const { return name; }
+	string getCarFilePath() {
+		return string(CAR_DATA_DIR) + "/" + name + ".car";
+	}
+	bool exportCarData();
+
 	bool hasDownforce() const { return cla != NOT_DEFINED; }
 	bool hasDrag() const { return cda != NOT_DEFINED; }
-	double getMass() const { return mass; }
+	double getMass() const {
+		return mass; 
+	}
 	double getWheelbase() const { return wheelbase; }
 	double getCgHeight() const { return cg_height; }
 	double getCgDistToFrontM() const { return (wheelbase * (1 - cg_dist_front)); }
