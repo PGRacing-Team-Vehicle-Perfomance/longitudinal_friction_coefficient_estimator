@@ -10,7 +10,12 @@
 
 using namespace std;
 
-
+#define ERROR_NEGATIVE_FZ 0
+#define ERROR_GEAR_CHANGE 1
+#define ERROR_EXCESSIVE_YAW 2
+#define ERROR_NO_REAR_WHEEL_SPEED 3
+#define ERROR_NO_VEHICLE_SPEED 4
+#define ERROR_TYPES_COUNT 5
 
 #define NO_GEAR_CHANGE 255 // "[gear change time] 255 oznacza że bieg nie został wbity - W sensie została wciśnięta manetka ale bieg się nie wbił" ~Malwina
 
@@ -24,7 +29,7 @@ typedef struct state_sample
 	double brake_front = 0.0, brake_rear = 0.0;
 	double gyro_z = 0.0, yaw_rate_front = 0.0, yaw_rate_rear = 0.0;
 
-	bool addSample(FileContent data, size_t i, vector<bool> filters)
+	bool addSample(FileContent data, size_t i, vector<bool> filters, vector<vector<int>> &logLines)
 	{
 		time = data.time[i];
         ax = data.a_x[i];
@@ -37,8 +42,12 @@ typedef struct state_sample
             omega_rr = (vRR * KPH_TO_MPS) / R_NOMINAL_M;   // rad/s
             omega_rl = (vRL * KPH_TO_MPS) / R_NOMINAL_M;   // rad/s
         }
-        else // TODO: log an error - rear wheels must exist for the program to function
-            return 0; 
+        else
+        {
+			logLines[ERROR_NO_REAR_WHEEL_SPEED][0]++;
+			logLines[ERROR_NO_REAR_WHEEL_SPEED].push_back(time);
+            return 0;
+        }
 
         if (filters[FILTER_FRONT_BRAKE]) {
             brake_front = data.front_brake_pressure[i];
@@ -67,8 +76,12 @@ typedef struct state_sample
                 else if (filters[FILTER_REF_SPEED]) {
                     v = data.speed_ref[i];
                 }
-                else // TODO: log an error - some reference speed must exist for the program to function
+                else
+                {
+					logLines[ERROR_NO_VEHICLE_SPEED][0]++;
+					logLines[ERROR_NO_VEHICLE_SPEED].push_back(time);
                     return 0;
+                }
             }
             else {
                 if (filters[FILTER_GPS_SPEED]) {
@@ -80,8 +93,12 @@ typedef struct state_sample
                 else if (filters[FILTER_REF_SPEED]) {
                     v = data.speed_ref[i];
                 }
-                else // TODO: log an error - some reference speed must exist for the program to function
+                else
+                {
+                    logLines[ERROR_NO_VEHICLE_SPEED][0]++;
+                    logLines[ERROR_NO_VEHICLE_SPEED].push_back(time);
                     return 0;
+                }
             }
         }
         if (filters[FILTER_YAW]) {
@@ -103,6 +120,7 @@ class file_analysis
 {
 	car* Car;
 	file_manipulation sourceFile;
+    vector<vector<int>> logLines;
 
     int detectGC(FileContent* data, size_t i);
     bool checkFutureGC(FileContent* data, size_t i);
@@ -110,9 +128,15 @@ class file_analysis
     bool isBrakingTyre(tyre tyre, state_sample* sample);
     void brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, int n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front);
 
+    string logFilePath() { return sourceFile.getFilename() + "-analysis.log"; }
+    void exportLog();
 public:
 	// TODO: file analysis constructor and then methods to perform slip ratio analysis, coastdown etc.
-	file_analysis(car* inCar, string inFile) : Car(inCar), sourceFile(inFile) {};
+	file_analysis(car* inCar, string inFile) : Car(inCar), sourceFile(inFile) {
+		for (int i = 0; i < ERROR_TYPES_COUNT; i++) {
+			logLines.push_back({ 0 }); // Initialize count to 0 for each error type
+		}
+    };
     
 	void stateGateway();
 	

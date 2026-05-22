@@ -6,7 +6,7 @@ int file_analysis::detectGC(FileContent* data, size_t i)
         if (data->gear_change_time[i] != 0 && data->gear_change_time[i] != NO_GEAR_CHANGE)
             return data->gear_change_time[i] + GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
         else if (i > 0 && data->gear[i] != data->gear[i - 1])
-            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS; // + GEAR_CHANGE_POST_SHIFT_FILTER_SEC*SEC_TO_MS ??
+            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
     }
     else if (GEAR_CHANGE_FILTER_MODE == 1)
         if (data->gear_change_time[i] != 0 || (i > 0 && data->gear[i] != data->gear[i - 1]))
@@ -79,6 +79,31 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
     }
 }
 
+void file_analysis::exportLog()
+{
+	ofstream logFile(logFilePath());
+	if (!logFile.is_open()) {
+		cerr << "Error opening log file for writing: " << logFilePath() << endl;
+		return;
+	}
+	logFile << "File Analysis Log for " << sourceFile.getFilename() << ", Car: " << (*Car).getName() << "\n";
+	logFile << ERROR_NEGATIVE_FZ << " - Negative Vertical Load (Fz <= 0)\n";
+	logFile << ERROR_GEAR_CHANGE << " - Gear Change Detected\n";
+	logFile << ERROR_EXCESSIVE_YAW << " - Excessive Yaw Rate\n";
+	logFile << ERROR_NO_REAR_WHEEL_SPEED << " - No Rear Wheel Speed\n";
+	logFile << ERROR_NO_VEHICLE_SPEED << " - No Vehicle Speed\n";
+    logFile << "-----\n";
+	logFile << "Error Type,Count,Example Timestamps (ms)\n";
+	for (int i = 0; i < ERROR_TYPES_COUNT; i++) {
+		logFile << i << "," << logLines[i][0] << ",";
+		for (size_t j = 1; j < logLines[i].size(); j++) {
+			logFile << logLines[i][j] << ",";
+		}
+		logFile << "\n";
+	}
+	logFile.close();
+}
+
 void file_analysis::stateGateway()
 {
 	FileContent data = sourceFile.getFileContent();
@@ -88,65 +113,78 @@ void file_analysis::stateGateway()
 	vector<brakeState> brakeEventState(4);
     int sample_idx = -1;
 
-	for (size_t i = 0; i < data.time.size(); i++)
-	{
+    for (size_t i = 0; i < data.time.size(); i++)
+    {
         // ----- state read: -----
 
-		state_sample sample;
-		if(!sample.addSample(data, i, filters)) continue;
+        state_sample sample;
+        if (!sample.addSample(data, i, filters, logLines)) continue;
         samples.push_back(sample);
         sample_idx++;
 
         // ----- state compute: -----
-		double F_down_front = 0.0, F_down_rear = 0.0, F_drag = 0.0;
+        double F_down_front = 0.0, F_down_rear = 0.0, F_drag = 0.0;
         if ((*Car).hasDownforce()) {
             F_down_front = (*Car).calcDownForce(samples[sample_idx].v, FRONT);
             F_down_rear = (*Car).calcDownForce(samples[sample_idx].v, REAR);
         }
-		double fz_total = (*Car).getMass() * G_MPS2; // TODO: car fx
+        double fz_total = (*Car).getMass() * G_MPS2; // TODO: car fx
         double fzF = (*Car).getMass() * G_MPS2 * ((*Car).getCgDistToRearM() / (*Car).getWheelbase()) - (*Car).getMass() * samples[sample_idx].ax * ((*Car).getCgHeight() / (*Car).getWheelbase()) + F_down_front;
         double fzR = (*Car).getMass() * G_MPS2 * ((*Car).getCgDistToFrontM() / (*Car).getWheelbase()) + (*Car).getMass() * samples[sample_idx].ax * ((*Car).getCgHeight() / (*Car).getWheelbase()) + F_down_rear;
-        // TODO: log an error if any fz <= 0
+
         if (fzF <= 0.0) {
             fzF = 0;
+            logLines[ERROR_NEGATIVE_FZ][0]++;
+            logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
         }
         if (fzR <= 0.0) {
             fzR = 0;
+            logLines[ERROR_NEGATIVE_FZ][0]++;
+            logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
         }
 
         double rf = (*Car).calcLoadedRadius(fzF * 0.5);
         double rr = (*Car).calcLoadedRadius(fzR * 0.5);
 
-		double omega_front = (samples[sample_idx].omega_fl + samples[sample_idx].omega_fr) * 0.5;
-		double omega_rear = (samples[sample_idx].omega_rl + samples[sample_idx].omega_rr) * 0.5;
+        double omega_front = (samples[sample_idx].omega_fl + samples[sample_idx].omega_fr) * 0.5;
+        double omega_rear = (samples[sample_idx].omega_rl + samples[sample_idx].omega_rr) * 0.5;
 
         samples[sample_idx].SL = (samples[sample_idx].vR / samples[sample_idx].v) - 1; // TODO: check effective radius definition
         samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v : omega_front * rf)) - 1;
-	
+
         // ----- state read: -----
-		bool isWOT = (filters[FILTER_TPS] && samples[sample_idx].tps >= TPS_WOT_MIN) && (samples[sample_idx].v >= SPEED_WOT_MIN) && (samples[sample_idx].ax >= ACCEL_WOT_MIN);
+        bool isWOT = (filters[FILTER_TPS] && samples[sample_idx].tps >= TPS_WOT_MIN) && (samples[sample_idx].v >= SPEED_WOT_MIN) && (samples[sample_idx].ax >= ACCEL_WOT_MIN);
         bool isCoast = !isWOT && (samples[sample_idx].v >= SPEED_COAST_MIN && samples[sample_idx].tps <= TPS_COAST_MAX && samples[sample_idx].ax >= DECEL_COAST_MIN && samples[sample_idx].ax <= DECEL_COAST_MAX) && (filters[FILTER_FRONT_BRAKE] && samples[sample_idx].brake_front == 0) && (filters[FILTER_REAR_BRAKE] && samples[sample_idx].brake_rear == 0);
-        
+
         // filtering out gear-change events:
         if (filters[FILTER_GEAR]) {
             gearChange = detectGC(&data, i);
             if (gearChange || checkFutureGC(&data, i))
             {
-				int t_delta = 0;
+                int t_delta = 0;
                 if (i > 0) t_delta = data.time[i] - data.time[i - 1];
                 if (gearChange > t_delta) gearChange -= t_delta;
                 else gearChange = 0;
-                continue; // TODO: log an error - gear change detected, sample rejected
+
+                logLines[ERROR_GEAR_CHANGE][0]++;
+                logLines[ERROR_GEAR_CHANGE].push_back(sample.time);
+
+                continue;
             }
         }
 
         // Check yaw rate from all sensors (convert rad/s to deg/s for consistency)
         // Reject if ANY sensor shows excessive yaw rate
-        
+
         if (filters[FILTER_YAW] && (fabs(samples[sample_idx].gyro_z) > YAW_RATE_MAX
             || fabs(samples[sample_idx].yaw_rate_front * RAD_TO_DEG) > YAW_RATE_MAX
             || fabs(samples[sample_idx].yaw_rate_rear * RAD_TO_DEG) > YAW_RATE_MAX))
-			continue; // TODO: log an error - excessive yaw rate, sample rejected
+        {
+			logLines[ERROR_EXCESSIVE_YAW][0]++;
+			logLines[ERROR_EXCESSIVE_YAW].push_back(sample.time);
+            continue;
+        }
+			
             
         // samples:
         if (isWOT) {
@@ -162,4 +200,5 @@ void file_analysis::stateGateway()
             (*Car).addCoastdownSample(samples[sample_idx].v, (*Car).getMass() * samples[sample_idx].ax);
         }
     }
+	exportLog();
 }
