@@ -39,12 +39,16 @@
 #define G_MPS2 9.80665
 #define M_PI 3.14159265358979323846
 
+#define BAR_TO_PA 100000.0
+
 #define MPS_TO_KPH 3.6
 #define KPH_TO_MPS (1.0 / 3.6)
 
 #define SEC_TO_MS 1000
 
-#define HZ_TO_MS(hz) (1 / 1000.0 * (hz))
+#define HZ_TO_MS(hz) (1000.0/(hz))
+#define HZ_TO_S(hz) (1.0/(hz))
+#define MS_TO_S(ms) ((ms)/1000.0)
 
 #define RAD_TO_DEG 180 / M_PI
 
@@ -92,7 +96,7 @@
 
 // ----- INTERPOLATION -----
 #define USE_DATA_INTERPOLATION        1          // 1 = interpolate input data to uniform sample rate
-#define AUTO_DETECT_SAMPLE_RATE			1		// 1 = auto-detect sample rate from data, 0 = use fixed sample rate
+#define AUTO_DETECT_SAMPLE_RATE			0		// 1 = auto-detect sample rate from data, 0 = use fixed sample rate
 #define INTERPOLATION_SAMPLE_RATE_HZ 100.0			// Default sample rate for interpolation (if auto-detect is off or fails)
 #define INTERPOLATION_METHOD_LINEAR   1          // 1 = linear, 0 = nearest neighbor
 #define MAX_INTERPOLATION_GAP_SEC     2.0		 // Mark as invalid if gap > 2 seconds

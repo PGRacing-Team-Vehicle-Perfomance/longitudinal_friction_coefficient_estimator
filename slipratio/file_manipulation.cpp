@@ -54,6 +54,8 @@ double file_manipulation::getSampleRate(vector<SparseChannel>& channels)
         vector<double> deltas;
         for (int ch = 0; ch < channels.size(); ch++) {
             if (ch == SPARSE_GEAR_CHANGE_TIME || ch == SPARSE_GEAR)
+                continue;
+
             if (!channels[ch].empty() && channels[ch].times.size() > 1) 
             {
                 for (size_t i = 1; i < channels[ch].times.size(); i++) 
@@ -376,7 +378,7 @@ FileContent file_manipulation::readFile()
     Filters[FILTER_GPS_SPEED] = (cGPSSpeed >= 0);
     Filters[FILTER_RACEBOX_SPEED] = (cRaceboxSpeed >= 0);
     Filters[FILTER_FRONT_BRAKE] = (cBrakeFront >= 0);
-    Filters[FILTER_FRONT_BRAKE] = (cBrakeRear >= 0);
+    Filters[FILTER_REAR_BRAKE] = (cBrakeRear >= 0);
     Filters[FILTER_REF_SPEED] = (cRefSpeed >= 0);
     Filters[FILTER_YAW] = (cGyroZ >= 0 && cYawRateFront >= 0 && cYawRateRear >= 0);
     Filters[FILTER_RPM] = (cRPM >= 0);

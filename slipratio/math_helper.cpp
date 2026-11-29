@@ -59,7 +59,7 @@ double X(double mass, double radius, axle axle)
 
 double yn(double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz)
 {
-    return ((omegan - omegan_1) / HZ_TO_MS(sampleRateHz)) + brake_torque(axle) * b_pressure;
+    return ((omegan - omegan_1) / HZ_TO_S(sampleRateHz)) + brake_torque(axle) * b_pressure;
 }
 
 double kn(double X_value, double Pn_1)

@@ -123,7 +123,7 @@ double car::calcDownForce(double speed, axle axle)
 {
 	if (cla == NOT_DEFINED) return 0.0;
 
-	double aero_dist = axle == FRONT ? (1.0 - cg_dist_front) : (cg_dist_front);
+	double aero_dist = axle == FRONT ? (aero_dist_front) : (1 - aero_dist_front);
 
     return calcDownForce(speed) * aero_dist;
 }

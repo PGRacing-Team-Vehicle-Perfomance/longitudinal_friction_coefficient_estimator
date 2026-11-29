@@ -136,11 +136,13 @@ void file_analysis::stateGateway()
             fzF = 0;
             logLines[ERROR_NEGATIVE_FZ][0]++;
             logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+            continue;
         }
         if (fzR <= 0.0) {
             fzR = 0;
             logLines[ERROR_NEGATIVE_FZ][0]++;
             logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+            continue;
         }
 
         double rf = (*Car).calcLoadedRadius(fzF * 0.5);
@@ -150,7 +152,7 @@ void file_analysis::stateGateway()
         double omega_rear = (samples[sample_idx].omega_rl + samples[sample_idx].omega_rr) * 0.5;
 
         samples[sample_idx].SL = (samples[sample_idx].vR / samples[sample_idx].v) - 1; // TODO: check effective radius definition
-        samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v : omega_front * rf)) - 1;
+        samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v * KPH_TO_MPS : omega_front * rf)) - 1;
 
         // ----- state read: -----
         bool isWOT = (filters[FILTER_TPS] && samples[sample_idx].tps >= TPS_WOT_MIN) && (samples[sample_idx].v >= SPEED_WOT_MIN) && (samples[sample_idx].ax >= ACCEL_WOT_MIN);
