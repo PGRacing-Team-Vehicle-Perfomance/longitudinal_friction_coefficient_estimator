@@ -128,9 +128,9 @@ double car::calcDownForce(double speed, axle axle)
     return calcDownForce(speed) * aero_dist;
 }
 
-void car::addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz)
+void car::addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double dt)
 {
-    brake_samples->addSample(event_id, time, SL, SR, radius, Vspeed, Wspeed, omega, ax, fz, b_pressure, wheel, getMass(), mu_hatn_1, Pn_1, omegan_1, sampleRateHz);
+    brake_samples->addSample(event_id, time, SL, SR, radius, Vspeed, Wspeed, omega, ax, fz, b_pressure, wheel, getMass(), mu_hatn_1, Pn_1, omegan_1, dt);
 }
 
 void car::exportSamples()

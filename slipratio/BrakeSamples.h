@@ -36,7 +36,7 @@ public:
 				<< rls_state[i].mu_hat << "," << rls_state[i].P << "\n";
 	}
 	int getSampleCount() const override { return SL.size(); }
-	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz);
+	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double dt);
 	void addSample(string line) override;
 	string getType() const override { return "BrakeSamples"; }
 

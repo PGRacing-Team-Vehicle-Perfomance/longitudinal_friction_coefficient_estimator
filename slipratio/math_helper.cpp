@@ -43,12 +43,12 @@ bool solve2x2(double A[2][2], double b[2], double x[2]) {
     return true;
 }
 
-double brake_torque(axle axle)
+double brake_torque(axle axle, double b_pressure)
 {
 	double b_piston_area = (axle == FRONT) ? BRAKE_PISTON_AREA_FRONT : BRAKE_PISTON_AREA_REAR;
 	double b_effective_radius = (axle == FRONT) ? BRAKE_EFFECTIVE_RADIUS_FRONT : BRAKE_EFFECTIVE_RADIUS_REAR;
-	double wheel_inertia = (axle == FRONT) ? WHEEL_INERTIA_FRONT : WHEEL_INERTIA_REAR;
-    return ((BRAKE_MU_PAD * b_piston_area * b_effective_radius)/wheel_inertia);
+	double pressure = b_pressure * BAR_TO_PA;
+    return BRAKE_MU_PAD * b_piston_area * b_effective_radius * pressure;
 }
 
 double X(double mass, double radius, axle axle)
@@ -57,9 +57,11 @@ double X(double mass, double radius, axle axle)
     return (mass * G_MPS2 * radius) / wheel_inertia;
 }
 
-double yn(double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz)
+double yn(double omegan, double omegan_1, double b_pressure, axle axle, double dt)
 {
-    return ((omegan - omegan_1) / HZ_TO_S(sampleRateHz)) + brake_torque(axle) * b_pressure;
+    double wheel_inertia = (axle == FRONT) ? WHEEL_INERTIA_FRONT : WHEEL_INERTIA_REAR;
+    double omega_dot = ((omegan - omegan_1) / dt);
+    return omega_dot + brake_torque(axle, b_pressure)/wheel_inertia;
 }
 
 double kn(double X_value, double Pn_1)
@@ -67,18 +69,18 @@ double kn(double X_value, double Pn_1)
     return (X_value * Pn_1) / (1 + pow(X_value, 2) * Pn_1);
 }
 
-double mu_hatn(double mass, double mu_hat_n_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double sampleRateHz)
+double mu_hatn(double mass, double mu_hat_n_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double dt)
 {
     double X_value = X(mass, radius, axle);
     double k_value = kn(X_value, Pn_1);
-    double y_value = yn(omegan, omegan_1, b_pressure, axle, sampleRateHz);
+    double y_value = yn(omegan, omegan_1, b_pressure, axle, dt);
     return mu_hat_n_1 + k_value * (y_value - X_value * mu_hat_n_1);
 }
 
-double Pn(double mu_hat_value, double omegan, double omegan_1, double b_pressure, axle axle, double sampleRateHz, double mass, double radius)
+double Pn(double mu_hat_value, double omegan, double omegan_1, double b_pressure, axle axle, double dt, double mass, double radius)
 {
     double X_value = X(mass, radius, axle);
-    double y_value = yn(omegan, omegan_1, b_pressure, axle, sampleRateHz);
+    double y_value = yn(omegan, omegan_1, b_pressure, axle, dt);
     return pow(10, 8) * pow(y_value - X_value * mu_hat_value, 2);
 }
 

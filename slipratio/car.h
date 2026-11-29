@@ -119,7 +119,7 @@ public:
 
 	void addWOTSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz);
 
-	void addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double sampleRateHz);
+	void addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double dt);
 	brake_rls getLastEstimations() const {
 		return brake_samples->getLastRLS();
 	}

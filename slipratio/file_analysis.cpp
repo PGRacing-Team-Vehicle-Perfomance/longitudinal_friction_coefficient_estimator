@@ -38,6 +38,11 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
         if ((!(*filters)[FILTER_FRONT_SPEEDS] && (i == FRONT_LEFT || i == FRONT_RIGHT)) || (!(*filters)[FILTER_REAR_SPEEDS] && (i == REAR_LEFT || i == REAR_RIGHT))) continue;
         tyre current_tyre = static_cast<tyre>(i);
         size_t tyreIndex = static_cast<size_t>(current_tyre);
+
+        if (n == 0) return;
+        double dt = (*samples)[n].time - (*samples)[n - 1].time;
+        if (!isfinite(dt) || dt <= 0.0) return;
+
         if (isBrakingTyre(current_tyre, &(*samples)[n]))
         {
             axle axle = getAxle(current_tyre);
@@ -46,22 +51,23 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
             switch (current_tyre) {
             case FRONT_LEFT:
                 wheel_speed = (*samples)[n].vFL;
-                if (n > 0) last_omega = (*samples)[n - 1].omega_fl;
+                last_omega = (*samples)[n - 1].omega_fl;
                 break;
             case FRONT_RIGHT:
                 wheel_speed = (*samples)[n].vFR;
-                if (n > 0) last_omega = (*samples)[n - 1].omega_fr;
+                last_omega = (*samples)[n - 1].omega_fr;
                 break;
             case REAR_LEFT:
                 wheel_speed = (*samples)[n].vRL;
-                if (n > 0) last_omega = (*samples)[n - 1].omega_rl;
+                last_omega = (*samples)[n - 1].omega_rl;
                 break;
             case REAR_RIGHT:
                 wheel_speed = (*samples)[n].vRR;
-                if (n > 0) last_omega = (*samples)[n - 1].omega_rr;
+                last_omega = (*samples)[n - 1].omega_rr;
                 break;
             }
             double wheel_omega = (wheel_speed * KPH_TO_MPS) / R_NOMINAL_M;
+            if (!isfinite(wheel_omega) || !isfinite(last_omega)) continue;
             double fz_wheel = (axle == FRONT) ? Fz_front * 0.5 : Fz_rear * 0.5;
             double b_pressure = (axle == FRONT) ? (*samples)[n].brake_front : (*samples)[n].brake_rear;
             brake_rls last_rls = (*Car).getLastEstimations();
@@ -72,7 +78,15 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
                 (*brakeEventState)[tyreIndex].isBraking = true;
             }
 
-            (*Car).addBrakeSample((*brakeEventState)[tyreIndex].brakeEvent, (*samples)[n].time, (*samples)[n].SL, (*samples)[n].SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, last_rls.mu_hat, last_rls.P, last_omega, sourceFile.getSampleRateHz());
+            double SL, SR;
+            if ((*samples)[n].v != 0.0)
+            {
+                SL = (wheel_speed / (*samples)[n].v) - 1;
+				SR = ((wheel_omega * radius) / ((*samples)[n].v * KPH_TO_MPS)) - 1;
+            }
+            else SL = 0, SR = 0;
+
+            (*Car).addBrakeSample((*brakeEventState)[tyreIndex].brakeEvent, (*samples)[n].time, SL, SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, last_rls.mu_hat, last_rls.P, last_omega, dt);
         }
         else if ((*brakeEventState)[tyreIndex].isBraking)
             (*brakeEventState)[tyreIndex].isBraking = false;
@@ -151,8 +165,10 @@ void file_analysis::stateGateway()
         double omega_front = (samples[sample_idx].omega_fl + samples[sample_idx].omega_fr) * 0.5;
         double omega_rear = (samples[sample_idx].omega_rl + samples[sample_idx].omega_rr) * 0.5;
 
-        samples[sample_idx].SL = (samples[sample_idx].vR / samples[sample_idx].v) - 1; // TODO: check effective radius definition
-        samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v * KPH_TO_MPS : omega_front * rf)) - 1;
+        if (samples[sample_idx].v != 0)
+            samples[sample_idx].SL = (samples[sample_idx].vR / samples[sample_idx].v) - 1; // TODO: check effective radius definition
+        if (!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v != 0 : omega_front != 0)
+            samples[sample_idx].SR = (omega_rear * rr) / ((!filters[FILTER_FRONT_SPEEDS] ? samples[sample_idx].v * KPH_TO_MPS : omega_front * rf)) - 1;
 
         // ----- state read: -----
         bool isWOT = (filters[FILTER_TPS] && samples[sample_idx].tps >= TPS_WOT_MIN) && (samples[sample_idx].v >= SPEED_WOT_MIN) && (samples[sample_idx].ax >= ACCEL_WOT_MIN);
