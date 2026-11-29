@@ -123,7 +123,7 @@ double car::calcDownForce(double speed, axle axle)
 {
 	if (cla == NOT_DEFINED) return 0.0;
 
-	double aero_dist = axle == FRONT ? (1.0 - cg_dist_front / wheelbase) : (cg_dist_front / wheelbase);
+	double aero_dist = axle == FRONT ? (1.0 - cg_dist_front) : (cg_dist_front);
 
     return calcDownForce(speed) * aero_dist;
 }
@@ -201,5 +201,6 @@ bool car::exportCarData()
 
 double car::calcLoadedRadius(double Fz_wheel) {
     double r = R_EFF_A * (-1 * Fz_wheel) + R_EFF_B;
-    return max(R_NOMINAL_M, r); // TODO: check correctness
+    //return max(R_NOMINAL_M, r); // TODO: check correctness
+    return r; // TODO: check correctness
 }

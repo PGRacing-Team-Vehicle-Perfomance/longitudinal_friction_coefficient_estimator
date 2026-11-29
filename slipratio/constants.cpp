@@ -56,7 +56,7 @@
 
 #define ENABLE_BRAKE_SLIP_ANALYSIS   1         // 1 = enable brake slip analysis, 0 = disable
 
-#define ADD_COASTDOWN_SAMPLES			1			// 1 = add coastdown samples to the dataset (if coastdown data is available), 0 = do not add coastdown samples
+#define ADD_COASTDOWN_SAMPLES			0			// 1 = add coastdown samples to the dataset (if coastdown data is available), 0 = do not add coastdown samples
 
 #define USE_RACEBOX_GPS_SPEED 		0         //(if front wheels not available) 1 = use Racebox speed as primary reference, 0 = use GPS speed (if available, fallback is still racebox if exists)
 
@@ -72,13 +72,13 @@
 
 #define TPS_WOT_MIN				100				// % Throttle position above this is considered wide open throttle (WOT) for slip ratio analysis
 #define SPEED_WOT_MIN			10				// KPH Minimum speed to consider for WOT slip ratio analysis (avoid noise at low speeds)
-#define ACCEL_WOT_MIN			0.1				// g Minimum acceleration to consider for WOT slip ratio analysis (avoid coasting or deceleration)
+#define ACCEL_WOT_MIN			1				// [m/s^2] Minimum acceleration to consider for WOT slip ratio analysis (avoid coasting or deceleration)
 #define YAW_RATE_MAX		    30  			// deg/s max absolute yaw rate to accept a sample
 
 #define TPS_COAST_MAX      0.0        // coastdown detection threshold
 #define SPEED_COAST_MIN    5.0       // km/h only trust coastdown above this speed  
-#define DECEL_COAST_MIN    -0.05      // m/s^2 must be decelerating at least a little
-#define DECEL_COAST_MAX    -5.0       // m/s^2 ignore huge braking events, keep it "coast-ish"
+#define DECEL_COAST_MIN    -5     // m/s^2 ignore huge braking events, keep it "coast-ish"
+#define DECEL_COAST_MAX    -0.05       // m/s^2 must be decelerating at least a little
 
 // ============================
 // ===== PROGRAM SETTINGS =====

@@ -188,7 +188,7 @@ void file_analysis::stateGateway()
             
         // samples:
         if (isWOT) {
-			double fx_tyre = (*Car).getMass() * samples[sample_idx].ax * G_MPS2/* + (*Car).calcTotalDrag(samples[sample_idx].v)*/; // CONSULT: should drag be added to the longitudinal force? yes
+			double fx_tyre = (*Car).getMass() * samples[sample_idx].ax /* * G_MPS2 + (*Car).calcTotalDrag(samples[sample_idx].v)*/; // CONSULT: should drag be added to the longitudinal force? yes
             (*Car).addWOTSample(samples[sample_idx].SL, samples[sample_idx].SR, rr, samples[sample_idx].v, samples[sample_idx].ax, fx_tyre, fzR);
         } 
         if (ENABLE_BRAKE_SLIP_ANALYSIS)
