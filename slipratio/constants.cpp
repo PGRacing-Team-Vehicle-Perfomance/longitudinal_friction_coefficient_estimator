@@ -45,10 +45,9 @@
 #define KPH_TO_MPS (1.0 / 3.6)
 
 #define SEC_TO_MS 1000
-
+#define MS_TO_SEC(ms) ((ms)/1000.0)
 #define HZ_TO_MS(hz) (1000.0/(hz))
 #define HZ_TO_S(hz) (1.0/(hz))
-#define MS_TO_S(ms) ((ms)/1000.0)
 
 #define RAD_TO_DEG 180 / M_PI
 

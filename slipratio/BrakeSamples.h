@@ -35,10 +35,10 @@ public:
 				<< b_pressure[i] << ","
 				<< wheel[i] << ","
 				<< rls_state[i].mu_hat << "," << rls_state[i].P << ","
-				<< fx_direct[i] << mu_direct[i] << "\n";
+				<< fx_direct[i] << "," << mu_direct[i] << "\n";
 	}
 	int getSampleCount() const override { return SL.size(); }
-	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double dt, double fx_direct, double mu_direct);
+	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, const brake_rls& rls, double fx_direct, double mu_direct);
 	void addSample(string line) override;
 	string getType() const override { return "BrakeSamples"; }
 };

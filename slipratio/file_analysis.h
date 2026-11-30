@@ -124,7 +124,7 @@ class file_analysis
 	file_manipulation sourceFile;
     vector<vector<int>> logLines;
 
-    int detectGC(FileContent* data, size_t i);
+    double detectGC(FileContent* data, size_t i);
     bool checkFutureGC(FileContent* data, size_t i);
 
     bool isBrakingTyre(tyre tyre, state_sample* sample);

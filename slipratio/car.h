@@ -119,7 +119,7 @@ public:
 
 	void addWOTSample(double SL, double SR, double radius, double speed, double ax, double fx, double fz);
 
-	void addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mu_hatn_1, double Pn_1, double omegan_1, double dt, double fx_direct, double mu_direct);
+	void addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, const brake_rls& rls, double fx_direct, double mu_direct);
 	void exportSamples();
 
 	string getName() const { return name; }

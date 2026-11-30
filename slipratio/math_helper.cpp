@@ -76,7 +76,7 @@ double yn(double omegan, double omegan_1, double b_pressure, axle axle, double d
 
 double kn(double X_value, double Pn_1)
 {
-    return (X_value * Pn_1) / (pow(X_value, 2) * Pn_1);
+    return (X_value * Pn_1) / (1 + pow(X_value, 2) * Pn_1);
 }
 
 double mu_hatn(double fz, double mu_hat_n_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double dt)

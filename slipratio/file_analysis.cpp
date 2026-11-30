@@ -1,26 +1,29 @@
 #include "file_analysis.h"
 
-int file_analysis::detectGC(FileContent* data, size_t i)
+double file_analysis::detectGC(FileContent* data, size_t i)
 {
-    if (GEAR_CHANGE_FILTER_MODE == 2) {
-        if (data->gear_change_time[i] != 0 && data->gear_change_time[i] != NO_GEAR_CHANGE)
-            return data->gear_change_time[i] + GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
-        else if (i > 0 && data->gear[i] != data->gear[i - 1])
-            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
-    }
-    else if (GEAR_CHANGE_FILTER_MODE == 1)
-        if (data->gear_change_time[i] != 0 || (i > 0 && data->gear[i] != data->gear[i - 1]))
-            return GEAR_CHANGE_POST_SHIFT_FILTER_SEC * SEC_TO_MS;
-    return 0;
+    if (GEAR_CHANGE_FILTER_MODE == 0) return -1;
+
+	double shift_time = data->gear_change_time[i];
+
+	bool is_gear_change = (isfinite(shift_time) && shift_time > 0.0 && shift_time != NO_GEAR_CHANGE);
+    
+	if (GEAR_CHANGE_FILTER_MODE == 2 && is_gear_change)
+		return MS_TO_SEC(shift_time) + GEAR_CHANGE_POST_SHIFT_FILTER_SEC;
+
+    return GEAR_CHANGE_POST_SHIFT_FILTER_SEC;
 }
 
 bool file_analysis::checkFutureGC(FileContent* data, size_t i)
 {
     // TODO: iterate through [GEAR_CHANGE_PRE_SHIFT_FILTER_SEC * 1000] time after i and check for gear change; if found -> true
-    int t_start = data->time[i], t_end = t_start + (GEAR_CHANGE_PRE_SHIFT_FILTER_SEC * SEC_TO_MS);
+    if (GEAR_CHANGE_FILTER_MODE == 0)
+        return false;
+
+    double t_end = data->time[i] + GEAR_CHANGE_PRE_SHIFT_FILTER_SEC;
 	if (t_end > data->time.back()) t_end = data->time.back();
-    for (size_t j = i; data->time[j] <= t_end; j++)
-        if (detectGC(data, j)) return true;
+    for (size_t j = i; j < data->time.size() && data->time[j] <= t_end; j++)
+        if (detectGC(data, j) >= 0) return true;
     return false;
 }
 
@@ -33,6 +36,17 @@ bool file_analysis::isBrakingTyre(tyre tyre, state_sample* sample)
 
 void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool>* filters, int n, vector<brakeState>* brakeEventState, double radius_rear, double radius_front, double Fz_rear, double Fz_front)
 {
+    if (n == 0) return;
+    double dt = (*samples)[n].time - (*samples)[n - 1].time;
+
+    double expected_dt = HZ_TO_S(sourceFile.getSampleRateHz());
+
+    if (!isfinite(dt) || dt <= 0.0 || dt > expected_dt * 1.5)
+    {
+        for (auto& state : *brakeEventState) state.isBraking = false;
+        return;
+    }
+    
     for (int i = FRONT_LEFT; i <= REAR_RIGHT; i++)
     {
         if ((!(*filters)[FILTER_FRONT_SPEEDS] && (i == FRONT_LEFT || i == FRONT_RIGHT)) || (!(*filters)[FILTER_REAR_SPEEDS] && (i == REAR_LEFT || i == REAR_RIGHT))) continue;
@@ -40,9 +54,7 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
         size_t tyreIndex = static_cast<size_t>(current_tyre);
         brakeState& state = (*brakeEventState)[tyreIndex];
 
-        if (n == 0) return;
-        double dt = (*samples)[n].time - (*samples)[n - 1].time;
-        if (!isfinite(dt) || dt <= 0.0) return;
+        
 
         if (isBrakingTyre(current_tyre, &(*samples)[n]))
         {
@@ -73,8 +85,6 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
             double b_pressure = (axle == FRONT) ? (*samples)[n].brake_front : (*samples)[n].brake_rear;
             double mu_direct = direct_mu(fz_wheel, radius, wheel_omega, last_omega, b_pressure, axle, dt);
             double fx_direct = mu_direct * fz_wheel;
-            
-			state.rls.addSample(fz_wheel, state.rls.mu_hat, radius, axle, state.rls.P, wheel_omega, last_omega, b_pressure, dt);
 
             if (!state.isBraking)
             {
@@ -82,6 +92,20 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
                 state.isBraking = true;
 
                 state.rls.addSample(BRAKE_RLS_INITIAL_MU, BRAKE_RLS_INITIAL_P0);
+            }
+
+            if (!isfinite(mu_direct))
+            {
+                state.isBraking = false;
+                continue;
+            }
+            
+            state.rls.addSample(fz_wheel, state.rls.mu_hat, radius, axle, state.rls.P, wheel_omega, last_omega, b_pressure, dt);
+
+            if (!isfinite(state.rls.mu_hat) || !isfinite(state.rls.P))
+            {
+                state.isBraking = false;
+                continue;
             }
 
             double SL, SR;
@@ -92,7 +116,13 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
             }
             else SL = 0, SR = 0;
 
-            (*Car).addBrakeSample(state.brakeEvent, (*samples)[n].time, SL, SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, state.rls.mu_hat, state.rls.P, last_omega, dt, fx_direct, mu_direct);
+            if (SL == 1 || SR == 1)
+            {
+				state.isBraking = false;
+				continue;
+            }
+
+            (*Car).addBrakeSample(state.brakeEvent, (*samples)[n].time, SL, SR, radius, (*samples)[n].v, wheel_speed, wheel_omega, (*samples)[n].ax, fz_wheel, b_pressure, current_tyre, state.rls, fx_direct, mu_direct);
         }
         else if (state.isBraking)
             state.isBraking = false;
