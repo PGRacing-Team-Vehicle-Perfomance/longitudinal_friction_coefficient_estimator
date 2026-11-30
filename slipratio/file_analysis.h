@@ -114,6 +114,8 @@ typedef struct brakeState
 {
     bool isBraking = false;
     int brakeEvent = -1;
+
+	brake_rls rls = { BRAKE_RLS_INITIAL_MU, BRAKE_RLS_INITIAL_P0 };
 };
 
 class file_analysis

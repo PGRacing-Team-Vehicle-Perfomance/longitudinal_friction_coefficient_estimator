@@ -5,10 +5,10 @@ typedef struct brake_rls
 {
     double mu_hat, P;
 
-    void addSample(double mass, double mu_hatn_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double dt)
+    void addSample(double fz, double mu_hatn_1, double radius, axle axle, double Pn_1, double omegan, double omegan_1, double b_pressure, double dt)
     {
-        mu_hat = mu_hatn(mass, mu_hatn_1, radius, axle, Pn_1, omegan, omegan_1, b_pressure, dt);
-        P = Pn(mu_hat, omegan, omegan_1, b_pressure, axle, dt, mass, radius);
+        mu_hat = mu_hatn(fz, mu_hatn_1, radius, axle, Pn_1, omegan, omegan_1, b_pressure, dt);
+        P = Pn(mu_hat, omegan, omegan_1, b_pressure, axle, dt, fz, radius);
     }
 	void addSample(double mu_hat, double P)
 	{

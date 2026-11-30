@@ -19,12 +19,13 @@ class BrakeSamples :
 	vector<double> ax;
 	vector<double> fx, fz;
 	vector<double> b_pressure;
+	vector<double> fx_direct, mu_direct;
 	vector<tyre> wheel;
 	vector<brake_rls> rls_state; // state for brake slip ratio events (RLS)
 
 public:
 	void exportSamplesToCSV(ofstream& out) const override {
-		out << "event_id,time,SL,SR,LoadedRadius,Vx,Vw,Omega,Ax,Fx,Fz,BrakePressure,WheelId,MuHat,P\n";
+		out << "event_id,time,SL,SR,LoadedRadius,Vx,Vw,Omega,Ax,Fx,Fz,BrakePressure,WheelId,MuHat,P,Fx_direct,Mu_direct\n";
 		for (size_t i = 0; i < SL.size(); i++)
 			out << event_id[i] << "," << time[i] << ","
 				<< SL[i] << "," << SR[i] << "," << radius[i] << ","
@@ -33,13 +34,12 @@ public:
 				<< fx[i] << "," << fz[i] << ","
 				<< b_pressure[i] << ","
 				<< wheel[i] << ","
-				<< rls_state[i].mu_hat << "," << rls_state[i].P << "\n";
+				<< rls_state[i].mu_hat << "," << rls_state[i].P << ","
+				<< fx_direct[i] << mu_direct[i] << "\n";
 	}
 	int getSampleCount() const override { return SL.size(); }
-	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double dt);
+	void addSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, double mass, double mu_hatn_1, double Pn_1, double omegan_1, double dt, double fx_direct, double mu_direct);
 	void addSample(string line) override;
 	string getType() const override { return "BrakeSamples"; }
-
-	brake_rls getLastRLS() const { return rls_state.empty() ? brake_rls{ BRAKE_RLS_INITIAL_MU, BRAKE_RLS_INITIAL_P0 } : rls_state.back(); }
 };
 
