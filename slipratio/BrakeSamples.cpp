@@ -28,23 +28,32 @@ void BrakeSamples::addSample(string line)
 {
 	vector<string> parts = splitCSV(line);
 
-	if (parts.size() >= 14)
-	{
-		this->event_id.push_back(stoi(parts[0]));
-		this->time.push_back(stod(parts[1]));
-		this->SL.push_back(stod(parts[2]));
-		this->SR.push_back(stod(parts[3]));
-		this->radius.push_back(stod(parts[4]));
-		this->Vspeed.push_back(stod(parts[5]));
-		this->Wspeed.push_back(stod(parts[6]));
-		this->omega.push_back(stod(parts[7]));
-		this->ax.push_back(stod(parts[8]));
-		this->fz.push_back(stod(parts[9]));
-		this->b_pressure.push_back(stod(parts[10]));
-		this->wheel.push_back(parseTyre(parts[11]));
-		brake_rls new_rls;
-		new_rls.addSample(stod(parts[12]), stod(parts[13]));
-		this->rls_state.push_back(new_rls);
-		this->fx.push_back(new_rls.mu_hat * stod(parts[9]));
-	}
+    if (parts.size() != 17) return;
+
+    int wheel_id = stoi(parts[12]);
+
+    if (wheel_id < FRONT_LEFT || wheel_id > REAR_RIGHT)
+        return;
+
+    brake_rls rls;
+
+    rls.addSample(stod(parts[13]), stod(parts[14]));
+
+    addSample(
+        stoi(parts[0]),             // event_id
+        stod(parts[1]),             // time
+        stod(parts[2]),             // SL
+        stod(parts[3]),             // SR
+        stod(parts[4]),             // radius
+        stod(parts[5]),             // Vspeed
+        stod(parts[6]),             // Wspeed
+        stod(parts[7]),             // omega
+        stod(parts[8]),             // ax
+        stod(parts[10]),            // fz
+        stod(parts[11]),            // b_pressure
+        static_cast<tyre>(wheel_id),
+        rls,
+        stod(parts[15]),            // fx_direct
+        stod(parts[16])             // mu_direct
+    );
 }

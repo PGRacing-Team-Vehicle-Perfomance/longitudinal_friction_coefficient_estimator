@@ -6,6 +6,8 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <iomanip>
+#include <limits>
 
 using namespace std;
 
@@ -25,6 +27,7 @@ class BrakeSamples :
 
 public:
 	void exportSamplesToCSV(ofstream& out) const override {
+		out << setprecision(numeric_limits<double>::max_digits10);
 		out << "event_id,time,SL,SR,LoadedRadius,Vx,Vw,Omega,Ax,Fx,Fz,BrakePressure,WheelId,MuHat,P,Fx_direct,Mu_direct\n";
 		for (size_t i = 0; i < SL.size(); i++)
 			out << event_id[i] << "," << time[i] << ","

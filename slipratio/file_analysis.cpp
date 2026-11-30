@@ -8,6 +8,8 @@ double file_analysis::detectGC(FileContent* data, size_t i)
 
 	bool is_gear_change = (isfinite(shift_time) && shift_time > 0.0 && shift_time != NO_GEAR_CHANGE);
     
+	if (!is_gear_change) return -1;
+
 	if (GEAR_CHANGE_FILTER_MODE == 2 && is_gear_change)
 		return MS_TO_SEC(shift_time) + GEAR_CHANGE_POST_SHIFT_FILTER_SEC;
 
@@ -116,7 +118,7 @@ void file_analysis::brakeSlipAnalysis(vector<state_sample>* samples, vector<bool
             }
             else SL = 0, SR = 0;
 
-            if (SL == 1 || SR == 1)
+            if (SL <= -1 || SR <= -1)
             {
 				state.isBraking = false;
 				continue;
@@ -159,7 +161,7 @@ void file_analysis::stateGateway()
 	FileContent data = sourceFile.getFileContent();
 	vector<bool> filters = sourceFile.getFilters();
     vector<state_sample> samples;
-    int gearChange = 0;
+    double gearChange = 0;
 	vector<brakeState> brakeEventState(4);
     int sample_idx = -1;
 
@@ -186,12 +188,16 @@ void file_analysis::stateGateway()
             fzF = 0;
             logLines[ERROR_NEGATIVE_FZ][0]++;
             logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+            for (auto& state : brakeEventState)
+                state.isBraking = false;
             continue;
         }
         if (fzR <= 0.0) {
             fzR = 0;
             logLines[ERROR_NEGATIVE_FZ][0]++;
             logLines[ERROR_NEGATIVE_FZ].push_back(sample.time);
+            for (auto& state : brakeEventState)
+                state.isBraking = false;
             continue;
         }
 
@@ -215,7 +221,7 @@ void file_analysis::stateGateway()
             gearChange = detectGC(&data, i);
             if (gearChange || checkFutureGC(&data, i))
             {
-                int t_delta = 0;
+                double t_delta = 0;
                 if (i > 0) t_delta = data.time[i] - data.time[i - 1];
                 if (gearChange > t_delta) gearChange -= t_delta;
                 else gearChange = 0;
@@ -223,6 +229,8 @@ void file_analysis::stateGateway()
                 logLines[ERROR_GEAR_CHANGE][0]++;
                 logLines[ERROR_GEAR_CHANGE].push_back(sample.time);
 
+                for (auto& state : brakeEventState)
+                    state.isBraking = false;
                 continue;
             }
         }
@@ -236,6 +244,9 @@ void file_analysis::stateGateway()
         {
 			logLines[ERROR_EXCESSIVE_YAW][0]++;
 			logLines[ERROR_EXCESSIVE_YAW].push_back(sample.time);
+
+            for (auto& state : brakeEventState)
+                state.isBraking = false;
             continue;
         }
 			

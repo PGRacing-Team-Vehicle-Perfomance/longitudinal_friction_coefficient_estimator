@@ -130,7 +130,7 @@ double car::calcDownForce(double speed, axle axle)
 
 void car::addBrakeSample(int event_id, double time, double SL, double SR, double radius, double Vspeed, double Wspeed, double omega, double ax, double fz, double b_pressure, tyre wheel, const brake_rls& rls, double fx_direct, double mu_direct)
 {
-    brake_samples->addSample(event_id, time, SL, SR, radius, Vspeed, Wspeed, omega, ax, fz, b_pressure, wheel, getMass(), rls, fx_direct, mu_direct);
+    brake_samples->addSample(event_id, time, SL, SR, radius, Vspeed, Wspeed, omega, ax, fz, b_pressure, wheel, rls, fx_direct, mu_direct);
 }
 
 void car::exportSamples()
