@@ -217,20 +217,26 @@ void file_analysis::stateGateway()
         bool isCoast = !isWOT && (samples[sample_idx].v >= SPEED_COAST_MIN && samples[sample_idx].tps <= TPS_COAST_MAX && samples[sample_idx].ax >= DECEL_COAST_MIN && samples[sample_idx].ax <= DECEL_COAST_MAX) && (filters[FILTER_FRONT_BRAKE] && samples[sample_idx].brake_front == 0) && (filters[FILTER_REAR_BRAKE] && samples[sample_idx].brake_rear == 0);
 
         // filtering out gear-change events:
-        if (filters[FILTER_GEAR]) {
-            gearChange = detectGC(&data, i);
-            if (gearChange > 0 || checkFutureGC(&data, i))
-            {
-                double t_delta = 0;
-                if (i > 0) t_delta = data.time[i] - data.time[i - 1];
-                if (gearChange > t_delta) gearChange -= t_delta;
-                else gearChange = 0;
+        if (filters[FILTER_GEAR]) 
+        {
+            double t_delta = 0.0;
 
+            if (i > 0) t_delta = data.time[i] - data.time[i - 1];
+
+            gearChange = max(0.0, gearChange - t_delta);
+
+            double detectedGC = detectGC(&data, i);
+
+            gearChange = max(gearChange, detectedGC);
+
+            if (gearChange > 0.0 || checkFutureGC(&data, i))
+            {
                 logLines[ERROR_GEAR_CHANGE][0]++;
                 logLines[ERROR_GEAR_CHANGE].push_back(sample.time);
 
                 for (auto& state : brakeEventState)
                     state.isBraking = false;
+
                 continue;
             }
         }
