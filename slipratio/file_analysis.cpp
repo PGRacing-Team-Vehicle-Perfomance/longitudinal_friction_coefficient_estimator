@@ -219,7 +219,7 @@ void file_analysis::stateGateway()
         // filtering out gear-change events:
         if (filters[FILTER_GEAR]) {
             gearChange = detectGC(&data, i);
-            if (gearChange || checkFutureGC(&data, i))
+            if (gearChange > 0 || checkFutureGC(&data, i))
             {
                 double t_delta = 0;
                 if (i > 0) t_delta = data.time[i] - data.time[i - 1];
